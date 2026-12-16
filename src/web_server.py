@@ -191,6 +191,11 @@ def create_app(config: dict) -> Flask:
     )
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
 
+    @app.route("/demo.csv")
+    def demo_csv() -> Any:
+        return send_file(Path(__file__).parent.parent / "static" / "demo.csv",
+                         mimetype="text/csv", as_attachment=True, download_name="demo.csv")
+
     # ── JSON error handlers ───────────────────────────────────────────────
     # Flask/Werkzeug's default error pages are HTML. Every /api/* response
     # is expected to be JSON by the frontend — without these handlers, an
