@@ -416,7 +416,7 @@ tbody td{padding:10px 14px;vertical-align:middle}
       <div class="pill p-warn" data-filter="extra" title="Uploaded, but doesn't match any row on the sheet">
         <div><div class="pn" id="s-not-on-sheet">0</div><div class="pl">Extra Uploaded</div></div>
       </div>
-      <div class="pill p-dup" id="dupes-pill" style="display:none" title="Files that look like the same song downloaded twice under different filenames">
+      <div class="pill p-dup" id="dupes-pill" data-filter="dupes" style="display:none" title="Files that look like the same song downloaded twice under different filenames">
         <div><div class="pn" id="s-dupes">0</div><div class="pl">Possible Dupes</div></div>
       </div>
     </div>
@@ -617,8 +617,33 @@ function renderTable() {
     renderExtraTab();
     return;
   }
+  if (activeFilter === 'dupes') {
+    renderDupesView();
+    return;
+  }
   renderTableStructure();
   updateTableBody();
+}
+
+/* Files grouped by duplicate group, using current (post-rename) names. */
+function renderDupesView() {
+  const groups = new Map();
+  const add = (id, name, note, dur) => {
+    if (id == null || !name) return;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push({name, note, dur});
+  };
+  allResults.forEach(r => add(r.dup_group_id, r.matched_filename, 'Used for row ' + r.sheet_row, r.file_dur));
+  unmatchedAudio.forEach(f => add(f.dup_group_id, f.filename, 'Extra copy', f.duration));
+  let n = 0, html = '';
+  groups.forEach(files => {
+    html += `<div class="unm-row"><strong>Group ${++n}</strong></div>` + files.map(f =>
+      `<div class="unm-row"><span class="unm-fn">${esc(f.name)}</span>
+       <span class="sbadge s-dup">${esc(f.note)}</span>
+       <span class="unm-dur">${fmtDurPlain(f.dur)}</span></div>`).join('');
+  });
+  $('results-area').innerHTML = html ? `<div class="unm-body">${html}</div>`
+    : '<div class="empty"><p>No possible duplicates.</p></div>';
 }
 
 function renderTableStructure() {
@@ -824,6 +849,8 @@ function renderExtraTab() {
       // tooltip instead.
       const siblings = (f.dup_siblings||[]).join(', ');
       badgeHtml = `<span class="sbadge s-dup" title="Same song as: ${esc(siblings)}">⧉ DUPLICATE</span>`;
+    } else if (f.match_status === 'SHORT_NAME') {
+      badgeHtml = `<span class="sbadge s-unm" title="Windows shortened this filename and the file has no title tag. Move it to a short folder such as C:\\m and upload again.">Short filename</span>`;
     } else if (isNotInCsv) {
       badgeHtml = `<span class="sbadge s-mis">Not in CSV</span>`;
     } else {
@@ -960,68 +987,70 @@ function uploadChunk(files,reset,onProgress){
   });
 }
 
+/* Audio never leaves this PC: only name, duration and tags are sent. */
+const localFiles=[];
+function loadScript(src){return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('Could not load '+src));document.head.appendChild(s)})}
+function readDuration(file){return new Promise(res=>{
+  const a=new Audio(),url=URL.createObjectURL(file);
+  const done=v=>{clearTimeout(t);a.removeAttribute('src');URL.revokeObjectURL(url);res(Number.isFinite(v)?v:null)};
+  const t=setTimeout(()=>done(null),8000);
+  a.preload='metadata';a.onloadedmetadata=()=>done(a.duration);a.onerror=()=>done(null);a.src=url;
+})}
+function readTags(file){return new Promise(res=>{
+  if(!window.jsmediatags)return res({});
+  jsmediatags.read(file,{onSuccess:r=>res(r.tags||{}),onError:()=>res({})});
+})}
+
 async function handleFiles(list){
   if(!list||!list.length)return;
   const exts=new Set(['.mp3','.flac','.wav','.aac','.m4a','.ogg','.opus','.wma','.ape','.aiff','.alac']);
   const audio=Array.from(list).filter(f=>exts.has('.'+f.name.split('.').pop().toLowerCase()));
   if(!audio.length){setStatus('No audio files found in selection.');return}
-
-  const chunks=makeChunks(audio);
-  const totalBytes=audio.reduce((s,f)=>s+f.size,0);
-  const chunkLoaded=new Array(chunks.length).fill(0);
-  let uploadedFiles=0;
-
   uploadInProgress=true;uploadComplete=false;uploadedDir='';
-  $('audio-dir').value='';$('audio-dir').readOnly=false;
-  $('btn-unlock-dir').style.display='none';
-  $('us').style.display='block';$('upb').style.width='0%';$('um').style.color='';
-  $('um').textContent=`Uploading 0/${audio.length} files…`;
+  $('audio-dir').value='';$('us').style.display='block';$('um').style.color='';
   refreshAnalyseGate();
-  setStatus(`Uploading ${audio.length} audio files…`,true);
-
-  const updateProgress=()=>{
-    const sent=chunkLoaded.reduce((a,b)=>a+b,0);
-    const pct=totalBytes?Math.round(sent/totalBytes*100):0;
-    $('upb').style.width=pct+'%';
-    $('um').textContent=`Uploading ${uploadedFiles}/${audio.length} files (${pct}%)…`;
-  };
-
-  async function sendChunk(i){
-    const files=chunks[i];
-    const track=loaded=>{chunkLoaded[i]=loaded;updateProgress()};
-    let data;
-    try{
-      data=await uploadChunk(files,i===0,track);
-    }catch(firstErr){
-      await new Promise(r=>setTimeout(r,800));   // brief pause, then one retry
-      data=await uploadChunk(files,i===0,track);
-    }
-    chunkLoaded[i]=files.reduce((s,f)=>s+f.size,0);
-    uploadedFiles+=files.length;
-    uploadedDir=data.audio_dir;
-    updateProgress();
-  }
-
   try{
-    await sendChunk(0);   // sent alone: carries reset=true, must land before the rest
-    let next=1;
-    const worker=async()=>{while(next<chunks.length){const i=next++;await sendChunk(i)}};
-    await Promise.all(Array.from({length:Math.min(CHUNK_CONCURRENCY,Math.max(0,chunks.length-1))},worker));
-
-    uploadComplete=true;
+    if(!window.jsmediatags)await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js').catch(()=>{});
+    const meta=new Array(audio.length);let next=0,done=0;
+    const worker=async()=>{while(next<audio.length){
+      const i=next++,f=audio[i];
+      const [duration,t]=await Promise.all([readDuration(f),readTags(f)]);
+      meta[i]={name:f.name,duration,title:t.title,artist:t.artist,album:t.album};
+      $('upb').style.width=Math.round(++done/audio.length*100)+'%';
+      $('um').textContent=`Reading ${done}/${audio.length} files on this PC…`;
+    }};
+    await Promise.all(Array.from({length:4},worker));
+    const r=await fetch('/api/register-audio',{method:'POST',headers:{...H,'Content-Type':'application/json'},body:JSON.stringify({files:meta})});
+    const data=await r.json();
+    if(!r.ok)throw new Error(data.error||'Could not register files.');
+    localFiles.length=0;localFiles.push(...audio);
+    uploadComplete=true;uploadedDir=data.audio_dir;
     $('audio-dir').value=uploadedDir;$('audio-dir').readOnly=true;
     $('btn-unlock-dir').style.display='inline-flex';
-    $('upb').style.width='100%';$('um').style.color='var(--green)';
-    $('um').textContent=`✓ ${uploadedFiles} files ready`;
-    setStatus(`${uploadedFiles} audio files ready.`);
+    $('um').style.color='var(--green)';$('um').textContent=`✓ ${data.file_count} files ready`;
+    setStatus(window.jsmediatags?`${data.file_count} audio files ready. Nothing was uploaded.`:'⚠ Tag reader did not load, so short filenames cannot be matched. Check your internet connection and select the files again.');
   }catch(e){
-    $('um').style.color='var(--red)';$('um').textContent='✗ '+e.message;
-    setStatus('Upload failed: '+e.message);
+    $('um').style.color='var(--red)';$('um').textContent='✗ '+e.message;setStatus(e.message);
   }finally{
-    uploadInProgress=false;
-    $('spinner').style.display='none';
-    refreshAnalyseGate();
+    uploadInProgress=false;$('spinner').style.display='none';refreshAnalyseGate();
   }
+}
+
+/* Build the renamed ZIP in the browser from the files still on this PC. */
+async function downloadLocalZip(){
+  const btn=$('btn-download-zip');btn.disabled=true;setStatus('Building ZIP on this PC…',true);
+  try{
+    const {files}=await (await fetch('/api/local-manifest',{headers:H})).json();
+    if(!files.length)throw new Error('No matched files. Select the audio again and run Analyse.');
+    if(!window.JSZip)await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
+    const zip=new JSZip();
+    files.forEach(f=>zip.file(f.name,localFiles[f.index]));
+    const url=URL.createObjectURL(await zip.generateAsync({type:'blob',compression:'STORE'}));
+    const a=document.createElement('a');a.href=url;a.download='renamed_audio.zip';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    setStatus(`ZIP ready: ${files.length} files.`);
+  }catch(e){setStatus('ZIP failed: '+e.message)}
+  finally{btn.disabled=false;$('spinner').style.display='none'}
 }
 
 /* Lets someone fall back to typing a path by hand (e.g. running the tool
@@ -1118,7 +1147,8 @@ $('btn-updated-info').addEventListener('click', () => {
 });
 
 $('btn-download-zip').addEventListener('click', () => {
-  downloadViaFetch('/api/download-renamed-zip', 'renamed_audio.zip', $('btn-download-zip'));
+  if (localFiles.length && uploadComplete) downloadLocalZip();
+  else downloadViaFetch('/api/download-renamed-zip', 'renamed_audio.zip', $('btn-download-zip'));
 });
 
 /* ── Analyse ────────────────────────────────────────────────────────── */

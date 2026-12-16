@@ -2,7 +2,11 @@
 
 import pytest
 from unittest.mock import patch
-from src.matcher import match_tracks, _combined_score, combined_score, _compute_diff_and_flag, UNMATCHED_LABEL
+from src.matcher import (
+    match_tracks, _combined_score, combined_score, _compute_diff_and_flag,
+    _raw_filename_score, _best_score_for_file, RAW_FILENAME_PATTERN_NAME,
+    UNMATCHED_LABEL,
+)
 
 
 def make_track(row=1, title="Test Track", artist="Test Artist", spotify_dur=222.0, spotify_dur_raw="3:42"):
@@ -150,7 +154,13 @@ class TestMatchTracks:
 
     def test_threshold_boundary_rejected(self):
         tracks = [make_track()]; audio = [make_audio()]
-        with patch("src.matcher._combined_score", return_value=54.9):
+        # Both scoring algorithms must be pinned below threshold: the
+        # independent raw-filename algorithm (added alongside album-aware
+        # scoring) would otherwise score this fixture's filename — which
+        # literally is "Test Artist - Test Track.mp3" — near 100 on its
+        # own and win regardless of what the pattern-based scorer returns.
+        with patch("src.matcher._combined_score", return_value=54.9), \
+             patch("src.matcher._raw_filename_score", return_value=54.9):
             table, _ = match_tracks(tracks, audio, threshold=55)
         assert table[0]["status"] == UNMATCHED_LABEL
 
@@ -177,3 +187,80 @@ class TestMatchTracks:
         unmatched_by_path = {f["path"]: f for f in unmatched}
         assert unmatched_by_path["/music/Some completely different song.mp3"]["match_status"] == "NOT_IN_CSV"
         assert unmatched_by_path["/music/Stone - Animal.mp3"]["match_status"] == "NO_MATCH"
+
+
+# ── Album-aware scoring ──────────────────────────────────────────────────────
+
+class TestAlbumScoring:
+    def test_album_ignored_when_either_side_blank(self):
+        """No album on one side → identical to the plain title/artist score."""
+        without_album = _combined_score("Test Track", "Test Artist", "Test Track", "Test Artist")
+        still_without  = _combined_score("Test Track", "Test Artist", "Test Track", "Test Artist",
+                                          album_candidate="Greatest Hits", sheet_album="")
+        assert without_album == still_without
+
+    def test_matching_album_scores_higher_than_wrong_album(self):
+        """Same title/artist candidate; only the album differs — the matching
+        album must score higher, confirming it's genuinely used as a signal
+        (not just accepted without affecting the result)."""
+        right_album = _combined_score(
+            "Lover", "The Troggs", "Lover", "The Troggs",
+            album_candidate="Best Of The Troggs", sheet_album="Best Of The Troggs",
+        )
+        wrong_album = _combined_score(
+            "Lover", "The Troggs", "Lover", "The Troggs",
+            album_candidate="Live At Wembley", sheet_album="Best Of The Troggs",
+        )
+        assert right_album > wrong_album
+
+    def test_combined_score_public_wrapper_accepts_album(self):
+        assert combined_score(
+            "Lover", "The Troggs", "Lover", "The Troggs",
+            album_a="Best Of The Troggs", album_b="Best Of The Troggs",
+        ) == pytest.approx(100.0, abs=1.0)
+
+    def test_album_breaks_tie_between_two_candidate_files(self):
+        """Two downloaded copies with the same parsed title/artist (e.g. a
+        studio take and a live take) — the file's own embedded album tag
+        should pick out the one that actually matches the sheet row's
+        album column, rather than an arbitrary one of the two."""
+        tracks = [
+            {"sheet_row": 1, "track_title": "Lover", "artist_name": "The Troggs",
+             "album": "Live At Wembley", "spotify_link": "", "spotify_dur": 210.0,
+             "spotify_dur_raw": "3:30"},
+        ]
+        audio = [
+            {"path": "/music/studio/The Troggs - Lover.mp3", "filename": "The Troggs - Lover.mp3",
+             "extension": ".mp3", "duration": 200.0, "status": "OK", "used": False,
+             "album": "Studio Sessions"},
+            {"path": "/music/live/The Troggs - Lover.mp3", "filename": "The Troggs - Lover.mp3",
+             "extension": ".mp3", "duration": 210.5, "status": "OK", "used": False,
+             "album": "Live At Wembley"},
+        ]
+        table, unmatched = match_tracks(tracks, audio, threshold=55)
+        assert table[0]["matched_file"] == "/music/live/The Troggs - Lover.mp3"
+        assert table[0]["file_album"] == "Live At Wembley"
+
+
+# ── Raw whole-filename fallback algorithm ────────────────────────────────────
+
+class TestRawFilenameScore:
+    def test_scores_high_when_words_present(self):
+        score = _raw_filename_score("The Troggs - Lover.mp3", "Lover", "The Troggs")
+        assert score > 80
+
+    def test_scores_low_for_unrelated_filename(self):
+        score = _raw_filename_score("Some completely different song.mp3", "Stone Shoe", "Animal Logic", "Album")
+        assert score < 60  # below RAW_FILENAME_MIN_SCORE — must not activate
+
+    def test_can_rescue_an_unrecognised_downloader_convention(self):
+        """A filename convention with no matching PATTERNS entry still
+        matches via the whole-filename algorithm, as long as the real
+        words are present somewhere in it."""
+        audio_file = {
+            "path": "/music/totally_unknown_site_dump__Lover_by_The_Troggs_HQ.mp3",
+            "filename": "totally_unknown_site_dump__Lover_by_The_Troggs_HQ.mp3",
+        }
+        score, pattern = _best_score_for_file(audio_file, "Lover", "The Troggs")
+        assert score >= 60
+        assert pattern == RAW_FILENAME_PATTERN_NAME

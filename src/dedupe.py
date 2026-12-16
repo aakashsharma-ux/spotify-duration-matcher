@@ -48,7 +48,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .filename_parser import normalise, parse_filename
+from .filename_parser import normalise, file_candidates
 from .matcher import combined_score
 
 DEFAULT_DUPLICATE_THRESHOLD = 90.0
@@ -115,11 +115,11 @@ class _UnionFind:
             self._parent[rb] = ra
 
 
-def _distinct_candidates(path: str) -> list[tuple[str, str]]:
+def _distinct_candidates(audio_file: dict) -> list[tuple[str, str]]:
     """Return the distinct normalised (title, artist) pairs parse_filename() offers for *path*."""
     seen: set[tuple[str, str]] = set()
     out: list[tuple[str, str]] = []
-    for _pattern, artist, title in parse_filename(path):
+    for _pattern, artist, title in file_candidates(audio_file):
         pair = (normalise(title), normalise(artist))
         if pair not in seen:
             seen.add(pair)
@@ -152,7 +152,7 @@ def find_duplicate_groups(
         return []
 
     paths = [af["path"] for af in audio_files]
-    candidates = [_distinct_candidates(p) for p in paths]
+    candidates = [_distinct_candidates(af) for af in audio_files]
 
     # ── Blocking: only compare files that share a significant title word ──
     word_index: dict[str, list[int]] = {}
@@ -182,6 +182,11 @@ def find_duplicate_groups(
     best_for_file: dict[int, tuple[float, str, str]] = {}
 
     for i, j in file_pairs:
+        # Copies of one recording run about the same length. Without this,
+        # movements of one classical work get flagged as duplicates.
+        di, dj = audio_files[i].get("duration"), audio_files[j].get("duration")
+        if di is not None and dj is not None and abs(di - dj) > 3.0:
+            continue
         best = 0.0
         best_ti = best_ai = best_tj = best_aj = ""
         for title_i, artist_i in candidates[i]:

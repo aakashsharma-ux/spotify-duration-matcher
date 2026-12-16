@@ -265,3 +265,24 @@ def parse_filename(filepath: str) -> list[tuple[str, str, str]]:
         candidates.append(("Pattern fallback", "", stem))
 
     return candidates
+
+
+# Windows 8.3 short names, e.g. "JO1DBF~1.MP3": a stem of at most 8 characters
+# ending in ~<number>. They carry no usable title or artist.
+_SHORT_NAME_RE = re.compile(r"^(?=.{3,8}$)[^~ ]{1,6}~\d{1,4}$")
+
+
+def is_short_name(path: str) -> bool:
+    # Ignore the " (2)" added when two selected files share a name.
+    return bool(_SHORT_NAME_RE.match(re.sub(r" \(\d+\)$", "", Path(path).stem)))
+
+
+def file_candidates(audio_file: dict) -> list:
+    """Like parse_filename(), but uses embedded tags for Windows short names."""
+    path = audio_file["path"]
+    if not is_short_name(path):
+        return parse_filename(path)
+    title = audio_file.get("title") or ""
+    if not title:
+        return []
+    return [("embedded-tags", normalise(audio_file.get("artist") or ""), normalise(title))]

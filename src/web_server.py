@@ -11,6 +11,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -25,6 +26,8 @@ from typing import Any, Optional
 from flask import Flask, after_this_request, jsonify, render_template, request, send_file
 
 from .audio_scanner import AUDIO_EXTENSIONS, scan_audio_files, extract_duration
+from .duration_cache import DurationCache
+from .filename_parser import is_short_name
 from .dedupe import find_duplicate_groups, build_duplicate_map, remap_duplicate_map, DEFAULT_DUPLICATE_THRESHOLD
 from .matcher import match_tracks, compute_unmatched_status
 from .renamer import rename_matched_files
@@ -229,6 +232,9 @@ def create_app(config: dict) -> Flask:
             recursive    = recursive,
             cache_db_name= _cfg("cache_db", ".duration_cache.db"),
         )
+        for af in audio_files:
+            if af["path"] in sess.get("local_tags", {}):
+                af["title"], af["artist"] = sess["local_tags"][af["path"]]
         match_table, unmatched_audio = match_tracks(
             sheet_rows      = sheet_rows,
             audio_files     = audio_files,
@@ -251,8 +257,8 @@ def create_app(config: dict) -> Flask:
         sess["audio_dir"]   = str(audio_dir)
         sess["dup_map"]     = dup_map
         return {
-            "results":          _serialise(match_table, dup_map),
-            "unmatched_files":  _serialise_audio(unmatched_audio, dup_map),
+            "results":          _serialise(match_table, dup_map, sess.get("local_tags")),
+            "unmatched_files":  _serialise_audio(unmatched_audio, dup_map, sess.get("local_tags")),
             "rename_formats":   list(RENAME_FORMATS.keys()),
             "duplicate_groups": dup_groups,
         }
@@ -333,6 +339,48 @@ def create_app(config: dict) -> Flask:
         if errors:
             resp["errors"] = errors
         return jsonify(resp)
+
+    # ── Local mode: register metadata only, audio stays on the user's PC ──
+
+    @app.route(f"{API}/register-audio", methods=["POST"])
+    @_session
+    def register_audio(sess: dict) -> Any:
+        files = (request.get_json(silent=True) or {}).get("files") or []
+        if not files or len(files) > 5000:
+            return jsonify({"error": "Select between 1 and 5000 audio files."}), 400
+        if sess.get("_owned_audio_dir"):
+            shutil.rmtree(sess["_owned_audio_dir"], ignore_errors=True)
+        tmp = Path(tempfile.mkdtemp(prefix="sdm_local_")).resolve()
+        tags = {}
+        with DurationCache(tmp / _cfg("cache_db", ".duration_cache.db")) as cache:
+            for i, item in enumerate(files):
+                name = _safe_filename(os.path.basename(str(item.get("name", "")).replace("\\", "/")))
+                if os.path.splitext(name)[1].lower() not in AUDIO_EXTENSIONS:
+                    continue
+                path, n = tmp / name, 2
+                while path.exists():
+                    path = tmp / f"{Path(name).stem} ({n}){Path(name).suffix}"
+                    n += 1
+                path.write_text(str(i))   # placeholder holding the browser's file index
+                dur = item.get("duration")
+                cache.set(path, float(dur) if isinstance(dur, (int, float)) else None,
+                          str(item.get("album") or ""))
+                tags[str(path)] = (str(item.get("title") or ""), str(item.get("artist") or ""))
+        sess["audio_dir"] = sess["_owned_audio_dir"] = str(tmp)
+        sess["local_tags"] = tags
+        sess["local_dir"] = str(tmp)
+        return jsonify({"audio_dir": str(tmp), "file_count": len(tags)})
+
+    @app.route(f"{API}/local-manifest", methods=["GET"])
+    @_session
+    def local_manifest(sess: dict) -> Any:
+        """Current (renamed) name of every matched file, keyed to the browser's index."""
+        out = []
+        for row in sess.get("match_table", []):
+            path = Path(row.get("matched_file") or "")
+            if str(path.parent) == sess.get("_owned_audio_dir") and path.is_file():
+                out.append({"name": _display_name(str(path), sess.get("local_tags")), "index": int(path.read_text())})
+        return jsonify({"files": out})
 
     # ── Analyse via CSV upload ─────────────────────────────────────────────────
 
@@ -430,11 +478,12 @@ def create_app(config: dict) -> Flask:
         if sheet_row is None or not new_file_path:
             return jsonify({"error": "sheet_row and file_path are required."}), 400
         new_path = Path(new_file_path)
-        if not new_path.exists():
-            return jsonify({"error": f"File not found: {new_file_path}"}), 404
+        known = next((f for f in sess.get("audio_files", []) if f["path"] == str(new_path)), None)
+        if known is None:
+            return jsonify({"error": "File is not part of this analysis."}), 404
 
         match_table = sess.get("match_table", [])
-        dur         = extract_duration(new_path)
+        dur         = known["duration"] if str(new_path.parent) == sess.get("local_dir") else extract_duration(new_path)
         for row in match_table:
             if row["sheet_row"] == sheet_row:
                 spotify_dur = row.get("spotify_dur")
@@ -465,8 +514,8 @@ def create_app(config: dict) -> Flask:
         unmatched_audio = compute_unmatched_status(unmatched_audio, match_table)
 
         return jsonify({
-            "results":         _serialise(match_table, sess.get("dup_map", {})),
-            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {})),
+            "results":         _serialise(match_table, sess.get("dup_map", {}), sess.get("local_tags")),
+            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {}), sess.get("local_tags")),
         })
 
     # ── Unassign (deselect) a sheet row's matched file ──────────────────────────
@@ -510,8 +559,8 @@ def create_app(config: dict) -> Flask:
         unmatched_audio = compute_unmatched_status(unmatched_audio, match_table)
 
         return jsonify({
-            "results":         _serialise(match_table, sess.get("dup_map", {})),
-            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {})),
+            "results":         _serialise(match_table, sess.get("dup_map", {}), sess.get("local_tags")),
+            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {}), sess.get("local_tags")),
         })
 
     # ── Assign unmatched audio file to a sheet row ────────────────────────────
@@ -527,12 +576,13 @@ def create_app(config: dict) -> Flask:
         if sheet_row is None or not file_path:
             return jsonify({"error": "sheet_row and file_path are required."}), 400
         new_path = Path(file_path)
-        if not new_path.exists():
-            return jsonify({"error": f"File not found: {file_path}"}), 404
+        known = next((f for f in sess.get("audio_files", []) if f["path"] == str(new_path)), None)
+        if known is None:
+            return jsonify({"error": "File is not part of this analysis."}), 404
 
         match_table  = sess.get("match_table", [])
         audio_files  = sess.get("audio_files", [])
-        dur          = extract_duration(new_path)
+        dur          = known["duration"] if str(new_path.parent) == sess.get("local_dir") else extract_duration(new_path)
         import math as _math
 
         for row in match_table:
@@ -564,8 +614,8 @@ def create_app(config: dict) -> Flask:
         unmatched_audio = compute_unmatched_status(unmatched_audio, match_table)
 
         return jsonify({
-            "results":         _serialise(match_table, sess.get("dup_map", {})),
-            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {})),
+            "results":         _serialise(match_table, sess.get("dup_map", {}), sess.get("local_tags")),
+            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {}), sess.get("local_tags")),
         })
 
     # ── Rename ────────────────────────────────────────────────────────────────
@@ -624,8 +674,8 @@ def create_app(config: dict) -> Flask:
         unmatched_audio = compute_unmatched_status(unmatched_audio, match_table)
 
         return jsonify({
-            "results":         _serialise(match_table, sess.get("dup_map", {})),
-            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {})),
+            "results":         _serialise(match_table, sess.get("dup_map", {}), sess.get("local_tags")),
+            "unmatched_files": _serialise_audio(unmatched_audio, sess.get("dup_map", {}), sess.get("local_tags")),
             "rename_stats":    stats,
         })
 
@@ -677,7 +727,7 @@ def create_app(config: dict) -> Flask:
         target = next((r for r in match_table if r["sheet_row"] == sheet_row), None)
         if target is None:
             return jsonify({"error": "Row not found."}), 404
-        from .filename_parser import parse_filename
+        from .filename_parser import file_candidates
         from .matcher import combined_score
         import re as _re
         title  = target.get("track_title", "")
@@ -688,7 +738,7 @@ def create_app(config: dict) -> Flask:
             filename = Path(af["path"]).name
             m = _re.match(r"^(\d{1,3})[\.\s\-]+", filename)
             file_track_num = int(m.group(1)) if m else None
-            for _, art_c, tit_c in parse_filename(af["path"]):
+            for _, art_c, tit_c in file_candidates(af):
                 score = combined_score(tit_c, art_c, title, artist)
                 if file_track_num == sheet_row and score >= 30.0:
                     score = 100.0
@@ -847,9 +897,20 @@ def _build_renamed_zip(match_table: list[dict]) -> Optional[str]:
     return zip_path
 
 
+def _display_name(path: str, tags: Optional[dict] = None) -> str:
+    """Readable "Artist - Title.ext" for Windows short names; else the real name."""
+    name = os.path.basename(path)
+    title, artist = (tags or {}).get(path, ("", ""))
+    if not (is_short_name(path) and title):
+        return name
+    label = f"{artist} - {title}" if artist else title
+    label = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", label)
+    return _safe_filename(label + os.path.splitext(name)[1].lower())
+
+
 # ── Serialisation helpers ──────────────────────────────────────────────────
 
-def _serialise(match_table: list[dict], dup_map: Optional[dict] = None) -> list[dict]:
+def _serialise(match_table: list[dict], dup_map: Optional[dict] = None, tags: Optional[dict] = None) -> list[dict]:
     import os
     dup_map = dup_map or {}
     out = []
@@ -864,11 +925,23 @@ def _serialise(match_table: list[dict], dup_map: Optional[dict] = None) -> list[
             "spotify_dur":     r.get("spotify_dur"),
             "spotify_dur_raw": r.get("spotify_dur_raw", ""),
             "matched_file":    r.get("matched_file"),
-            "matched_filename":os.path.basename(r["matched_file"]) if r.get("matched_file") else None,
+            "matched_filename":_display_name(r["matched_file"], tags) if r.get("matched_file") else None,
             "file_dur":        r.get("file_dur"),
+            # The matched file's own embedded album tag, so the UI can show
+            # when it differs from the sheet's album (col C) — a cheap
+            # sanity check even when both are short of the album_threshold
+            # needed to actually influence match_score.
+            "file_album":      r.get("file_album") or "",
+            "album_mismatch":  bool(
+                r.get("album") and r.get("file_album")
+                and r["album"].strip().lower() != r["file_album"].strip().lower()
+            ),
             "diff":            r.get("diff"),
             "flag_gt1s":       r.get("flag_gt1s", False),
             "match_score":     r.get("match_score", 0),
+            # Which algorithm produced the match: a PATTERNS registry entry,
+            # or "raw-filename-match" for the whole-filename fallback.
+            "match_algorithm": r.get("match_pattern", ""),
             "status":          r.get("status", ""),
             "suggested_rename":r.get("suggested_rename", ""),
             # Duplicate-download flags — populated when this row's matched
@@ -882,7 +955,7 @@ def _serialise(match_table: list[dict], dup_map: Optional[dict] = None) -> list[
     return out
 
 
-def _serialise_audio(audio_files: list[dict], dup_map: Optional[dict] = None) -> list[dict]:
+def _serialise_audio(audio_files: list[dict], dup_map: Optional[dict] = None, tags: Optional[dict] = None) -> list[dict]:
     """Serialise unmatched audio files for the UI."""
     import os
     dup_map = dup_map or {}
@@ -891,8 +964,9 @@ def _serialise_audio(audio_files: list[dict], dup_map: Optional[dict] = None) ->
         dup_info = dup_map.get(f["path"])
         out.append({
             "path":     f["path"],
-            "filename": os.path.basename(f["path"]),
+            "filename": _display_name(f["path"], tags),
             "duration": f.get("duration"),
+            "album":    f.get("album") or "",
             "status":   f.get("status", "OK"),
             "best_match_score": f.get("best_match_score", 0.0),
             "match_status": f.get("match_status", "NOT_IN_CSV"),

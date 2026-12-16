@@ -31,9 +31,11 @@ CSV_COLUMNS = [
     "spotify_dur",
     "matched_file",
     "file_dur",
+    "file_album",
     "diff_seconds",
     "flag_1s",
     "match_score",
+    "match_algorithm",
     "status",
     "suggested_rename",
     "duplicate_of",
@@ -157,9 +159,15 @@ def _row_to_csv_dict(row: dict, idx: int, dup_map: Optional[dict] = None) -> dic
         "spotify_dur": row.get("spotify_dur_raw", ""),
         "matched_file": row.get("matched_file", ""),
         "file_dur": row.get("file_dur", ""),
+        "file_album": row.get("file_album", "") or "",
         "diff_seconds": row.get("diff", ""),
         "flag_1s": "YES" if row.get("flag_gt1s") else "",
         "match_score": row.get("match_score", ""),
+        # Which of the two matching algorithms produced this match: a named
+        # entry from the filename PATTERNS registry (e.g. "Pattern A -
+        # SPOTISAVER"), or "raw-filename-match" when the independent
+        # whole-filename fallback scored higher than every registry pattern.
+        "match_algorithm": row.get("match_pattern", "") or "",
         "status": row.get("status", ""),
         "suggested_rename": row.get("suggested_rename", ""),
         "duplicate_of": duplicate_of,

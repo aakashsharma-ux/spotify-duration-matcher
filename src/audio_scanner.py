@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
+from .filename_parser import is_short_name
+
 logger = logging.getLogger(__name__)
 
 AUDIO_EXTENSIONS: frozenset[str] = frozenset(
@@ -72,6 +74,73 @@ def extract_duration(path: Path) -> Optional[float]:
     return _extract_with_ffprobe(path)
 
 
+def _extract_album_with_mutagen(path: Path) -> Optional[str]:
+    """Return the embedded 'album' tag via mutagen.
+
+    Returns "" (not None) when the file reads fine but simply has no album
+    tag — distinct from None, which means extraction itself failed and a
+    fallback (or a later retry) should be tried instead.
+    """
+    try:
+        from mutagen import File as MutagenFile  # type: ignore
+    except ImportError:
+        return None
+    try:
+        audio = MutagenFile(path, easy=True)
+        if audio is None:
+            return None
+        tags = getattr(audio, "tags", None)
+        if tags is None:
+            return ""
+        album_values = tags.get("album") if hasattr(tags, "get") else None
+        if album_values:
+            return str(album_values[0]).strip()
+        return ""
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("mutagen album error on %s: %s", path.name, exc)
+    return None
+
+
+def _extract_album_with_ffprobe(path: Path) -> Optional[str]:
+    """Return the embedded 'album' tag via ffprobe subprocess fallback."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error",
+             "-show_entries", "format_tags=album",
+             "-of", "default=noprint_wrappers=1:nokey=1",
+             str(path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        return result.stdout.strip()
+    except FileNotFoundError:
+        logger.debug("ffprobe not found on PATH.")
+    except subprocess.TimeoutExpired as exc:
+        logger.debug("ffprobe album error on %s: %s", path.name, exc)
+    return None
+
+
+def extract_album(path: Path) -> Optional[str]:
+    """Extract the embedded album tag ("" if the file has none); None on total failure."""
+    album = _extract_album_with_mutagen(path)
+    if album is not None:
+        return album
+    return _extract_album_with_ffprobe(path)
+
+
+def extract_title_artist(path: Path) -> tuple[str, str]:
+    """Return the embedded (title, artist) tags, or "" for any that are missing."""
+    try:
+        from mutagen import File as MutagenFile  # type: ignore
+
+        tags = getattr(MutagenFile(path, easy=True), "tags", None) or {}
+        return tuple(
+            str((tags.get(k) or [""])[0]).strip() for k in ("title", "artist")
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("mutagen title/artist error on %s: %s", path.name, exc)
+    return "", ""
+
+
 def _is_audio_file(path: Path) -> bool:
     return path.suffix.lower() in AUDIO_EXTENSIONS
 
@@ -101,45 +170,72 @@ def scan_audio_files(
 
     results: list[dict] = []
 
+    def _extract_both(p: Path) -> tuple[Optional[float], Optional[str]]:
+        return extract_duration(p), extract_album(p)
+
     with DurationCache(cache_db_path) as cache:
         # ── Separate cached vs uncached ──────────────────────────────────
-        pre_cached: dict[str, Optional[float]] = {}
-        uncached:   list[Path] = []
+        pre_cached:      dict[str, tuple[Optional[float], Optional[str]]] = {}
+        uncached:        list[Path] = []   # no cache row at all — need both
+        album_only:      list[Path] = []   # duration cached; album predates that column
 
         for path in candidates:
-            if cache.contains(path):
-                pre_cached[str(path)] = cache.get(path)
-            else:
+            duration, album, album_cached = cache.get_full(path)
+            if not cache.contains(path):
                 uncached.append(path)
+            elif not album_cached:
+                pre_cached[str(path)] = (duration, None)
+                album_only.append(path)
+            else:
+                pre_cached[str(path)] = (duration, album)
 
-        # ── Concurrently extract uncached durations ───────────────────────
-        newly_extracted: dict[str, Optional[float]] = {}
+        # ── Concurrently extract duration+album for brand-new files ───────
+        newly_extracted: dict[str, tuple[Optional[float], Optional[str]]] = {}
         if uncached:
             workers = min(MAX_WORKERS, len(uncached))
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                future_map = {pool.submit(extract_duration, p): p for p in uncached}
+                future_map = {pool.submit(_extract_both, p): p for p in uncached}
                 for fut in as_completed(future_map):
                     path = future_map[fut]
                     try:
-                        dur = fut.result(timeout=30)
+                        dur, album = fut.result(timeout=30)
                     except Exception as exc:  # noqa: BLE001
-                        logger.warning("Duration extraction failed for %s: %s", path.name, exc)
-                        dur = None
-                    newly_extracted[str(path)] = dur
-                    cache.set(path, dur)
+                        logger.warning("Metadata extraction failed for %s: %s", path.name, exc)
+                        dur, album = None, None
+                    newly_extracted[str(path)] = (dur, album)
+                    cache.set(path, dur, album)
+
+        # ── Backfill album only, for rows cached before album support ──────
+        if album_only:
+            workers = min(MAX_WORKERS, len(album_only))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                future_map = {pool.submit(extract_album, p): p for p in album_only}
+                for fut in as_completed(future_map):
+                    path = future_map[fut]
+                    try:
+                        album = fut.result(timeout=30)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Album backfill failed for %s: %s", path.name, exc)
+                        album = None
+                    duration, _ = pre_cached[str(path)]
+                    pre_cached[str(path)] = (duration, album)
+                    cache.set_album(path, album)
 
         # ── Build result list in original scan order ──────────────────────
-        all_durations = {**pre_cached, **newly_extracted}
+        all_metadata = {**pre_cached, **newly_extracted}
         for path in candidates:
-            duration = all_durations.get(str(path))
+            duration, album = all_metadata.get(str(path), (None, None))
             results.append({
                 "path":      str(path),
                 "filename":  path.name,
                 "extension": path.suffix.lower(),
                 "duration":  duration,
+                "album":     album or "",
                 "status":    "READ_ERROR" if duration is None else "OK",
                 "used":      False,
             })
+            if is_short_name(str(path)):
+                results[-1]["title"], results[-1]["artist"] = extract_title_artist(path)
 
     logger.info("Duration extraction complete: %d files.", len(results))
     return results
