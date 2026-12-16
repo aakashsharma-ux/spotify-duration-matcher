@@ -7,6 +7,7 @@ in-memory store with a 1-hour TTL, supporting 80-90 concurrent users.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -34,6 +35,45 @@ from .reporter import (
 from .sheet_loader import load_sheet
 
 logger = logging.getLogger(__name__)
+
+_MAX_FILENAME_BYTES = 200  # stay well under the common 255-byte filesystem limit
+
+
+def _safe_filename(raw_name: str, max_bytes: int = _MAX_FILENAME_BYTES) -> str:
+    """Shorten *raw_name* if it's too long for the filesystem.
+
+    Downloader sites often bake the full artist + title + tags into the
+    filename, which can exceed the ~255-byte limit most filesystems enforce
+    per path segment (OSError: File name too long). Counting matters by
+    UTF-8 bytes, not characters, since a long name full of accented or
+    non-Latin characters can blow the limit well before 255 *characters*.
+
+    The extension is always preserved. When truncation happens, a short
+    hash of the original name is appended so two different long names that
+    share the same first `max_bytes` don't collide on save.
+    """
+    stem, ext = os.path.splitext(raw_name)
+    if len(raw_name.encode("utf-8", "ignore")) <= max_bytes:
+        return raw_name
+
+    digest = hashlib.sha1(raw_name.encode("utf-8", "ignore")).hexdigest()[:8]
+    suffix = f" ({digest})"
+    ext_bytes    = ext.encode("utf-8", "ignore")
+    suffix_bytes = suffix.encode("utf-8", "ignore")
+    budget = max(max_bytes - len(ext_bytes) - len(suffix_bytes), 1)
+
+    # Truncate the stem to `budget` bytes without splitting a multi-byte
+    # UTF-8 character in half.
+    stem_bytes = stem.encode("utf-8", "ignore")[:budget]
+    while stem_bytes:
+        try:
+            stem_bytes.decode("utf-8")
+            break
+        except UnicodeDecodeError:
+            stem_bytes = stem_bytes[:-1]
+
+    return stem_bytes.decode("utf-8", "ignore") + suffix + ext
+
 
 MAX_UPLOAD_MB     = 150        # per REQUEST ceiling — the browser splits large
                                 # audio selections into small chunked requests
@@ -265,12 +305,22 @@ def create_app(config: dict) -> Flask:
                 shutil.rmtree(tmp_dir, ignore_errors=True)   # drop the old batch, don't leak it
             tmp_dir = tempfile.mkdtemp(prefix="sdm_audio_")
 
-        saved = 0
+        saved  = 0
+        errors: list[str] = []
         for f in files:
             safe_name = os.path.basename(f.filename.replace("\\", "/"))
-            if safe_name:
+            if not safe_name:
+                continue
+            safe_name = _safe_filename(safe_name)
+            try:
                 f.save(os.path.join(tmp_dir, safe_name))
                 saved += 1
+            except OSError as exc:
+                # A single pathologically long or otherwise unsavable name
+                # (e.g. still hitting a filesystem-specific limit) must not
+                # fail the whole chunk — skip it and report it.
+                logger.warning("Could not save uploaded file %r: %s", f.filename, exc)
+                errors.append(f"Skipped (couldn't save): {f.filename}")
 
         sess["audio_dir"] = tmp_dir
         sess["_owned_audio_dir"] = tmp_dir   # safe to delete on eviction — we created it
@@ -279,7 +329,10 @@ def create_app(config: dict) -> Flask:
             if entry.is_file() and os.path.splitext(entry.name)[1].lower() in AUDIO_EXTENSIONS
         )
         logger.info("Uploaded %d audio file(s) to %s (running total: %d)", saved, tmp_dir, total)
-        return jsonify({"audio_dir": tmp_dir, "file_count": total, "chunk_file_count": saved})
+        resp = {"audio_dir": tmp_dir, "file_count": total, "chunk_file_count": saved}
+        if errors:
+            resp["errors"] = errors
+        return jsonify(resp)
 
     # ── Analyse via CSV upload ─────────────────────────────────────────────────
 

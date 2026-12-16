@@ -188,6 +188,46 @@ class TestUploadAudio:
         assert body2["file_count"] == 1
         assert not os.path.exists(old_dir), "reset must clean up the previous owned dir, not leak it"
 
+    def test_upload_very_long_filename_is_shortened_not_rejected(self, client, auth_headers):
+        """A downloader-style filename long enough to blow a 255-byte limit
+        must be shortened and saved, not crash the request with
+        OSError: File name too long (regression for the upload-audio 500)."""
+        long_name = ("A" * 300) + ".mp3"
+        data = {"audio_files": (io.BytesIO(b"\xff\xfb" * 100), long_name), "reset": "true"}
+        r = client.post("/api/upload-audio", headers=auth_headers,
+                         data=data, content_type="multipart/form-data")
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body["file_count"] == 1
+        assert "errors" not in body
+        saved = os.listdir(body["audio_dir"])
+        assert len(saved) == 1
+        assert len(saved[0].encode("utf-8")) <= 200
+        assert saved[0].endswith(".mp3")
+
+    def test_upload_two_long_filenames_with_shared_prefix_dont_collide(self, client, auth_headers):
+        """Two different long names truncating to the same prefix must not
+        overwrite each other on disk."""
+        prefix = "X" * 300
+        d1 = {"audio_files": (io.BytesIO(b"\xff\xfb" * 100), prefix + "one.mp3"), "reset": "true"}
+        r1 = client.post("/api/upload-audio", headers=auth_headers,
+                         data=d1, content_type="multipart/form-data")
+        d2 = {"audio_files": (io.BytesIO(b"\xff\xfb" * 100), prefix + "two.mp3")}
+        r2 = client.post("/api/upload-audio", headers=auth_headers,
+                         data=d2, content_type="multipart/form-data")
+        assert r2.get_json()["file_count"] == 2
+
+    def test_upload_long_unicode_filename_is_valid_utf8(self, client, auth_headers):
+        """Truncation must happen on byte boundaries so multi-byte (e.g.
+        CJK) titles never get cut mid-character."""
+        long_name = ("日本語のとても長いタイトルです" * 20) + ".mp3"
+        data = {"audio_files": (io.BytesIO(b"\xff\xfb" * 100), long_name), "reset": "true"}
+        r = client.post("/api/upload-audio", headers=auth_headers,
+                         data=data, content_type="multipart/form-data")
+        assert r.status_code == 200
+        saved = os.listdir(r.get_json()["audio_dir"])[0]
+        saved.encode("utf-8").decode("utf-8")  # must not raise
+
 
 # ── Analyse CSV ──────────────────────────────────────────────────────────────
 
