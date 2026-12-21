@@ -1,4 +1,4 @@
-"""System.Media.Duration whole seconds: ticks // 10^7 (fraction dropped), except .99+ rounds up."""
+"""System.Media.Duration whole seconds: ticks // 10^7 (fraction dropped), except .95+ rounds up."""
 import inspect
 
 import pytest
@@ -14,7 +14,7 @@ def test_documented_example_122_099_seconds():
 
 
 @pytest.mark.parametrize("raw,expected", [
-    (222.0, 222), (222.01, 222), (222.5, 222), (222.9, 222), (222.98, 222), (222.9899999, 222),
+    (222.0, 222), (222.01, 222), (222.5, 222), (222.9, 222), (222.94, 222), (222.9499999, 222),
     (0.2, 0), (None, None),
 ])
 def test_fraction_is_dropped(raw, expected):
@@ -22,10 +22,12 @@ def test_fraction_is_dropped(raw, expected):
 
 
 @pytest.mark.parametrize("raw,expected", [
-    (125.99, 126), (125.995, 126), (125.9999999, 126), (59.99, 60), (221.99999999999997, 222),
+    (125.95, 126), (125.96, 126), (125.97, 126), (125.98, 126), (125.99, 126),
+    (125.995, 126), (125.9999999, 126), (59.95, 60), (221.95000000000002, 222),
 ])
-def test_point_99_or_more_rounds_up(raw, expected):
+def test_point_95_or_more_rounds_up(raw, expected):
     assert windows_seconds(raw) == expected
+    assert format_windows_mmss(125.95) == "2:06"
     assert format_windows_mmss(125.99) == "2:06"
 
 

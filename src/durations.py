@@ -6,8 +6,9 @@ it into ``hh:mm:ss`` with plain integer division (``ticks // 10_000_000``), so
 the fractional part is DROPPED: 122.099 s -> 1,220,990,000 ticks -> 122 s ->
 0:02:02.
 
-One exception, by request: a fraction of .99 s or more counts as the next whole
-second (2:05.99 -> 2:06).  Every other fraction is still dropped.
+One exception, by request: a fraction of .95 s or more counts as the next whole
+second (2:05.95 -> 2:06, ... 2:05.99 -> 2:06).  Every other fraction is still
+dropped.
 
 The sheet's Spotify durations are already whole seconds (M:SS).  Whole-second
 comparisons therefore use ``windows_seconds`` for the *file* side.
@@ -20,7 +21,7 @@ from __future__ import annotations
 from typing import Optional
 
 TICKS_PER_SECOND = 10_000_000
-ROUND_UP_FROM_TICKS = 9_900_000      # fraction >= 0.99 s rounds up to the next second
+ROUND_UP_FROM_TICKS = 9_500_000      # fraction >= 0.95 s rounds up to the next second
 
 
 def to_ticks(seconds: float) -> int:
@@ -29,7 +30,7 @@ def to_ticks(seconds: float) -> int:
 
 
 def windows_seconds(seconds: Optional[float]) -> Optional[int]:
-    """File duration as whole seconds: ticks // 10^7, except a .99+ fraction rounds up."""
+    """File duration as whole seconds: ticks // 10^7, except a .95+ fraction rounds up."""
     if seconds is None:
         return None
     whole, frac = divmod(to_ticks(seconds), TICKS_PER_SECOND)
