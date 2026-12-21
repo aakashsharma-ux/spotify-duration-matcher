@@ -27,6 +27,7 @@ from flask import Flask, after_this_request, jsonify, render_template, request, 
 
 from .audio_scanner import AUDIO_EXTENSIONS, scan_audio_files, extract_duration
 from .duration_cache import DurationCache
+from .durations import normalise_rounding, whole_second_diff
 from .filename_parser import is_short_name
 from .dedupe import find_duplicate_groups, build_duplicate_map, remap_duplicate_map, DEFAULT_DUPLICATE_THRESHOLD
 from .matcher import match_tracks, compute_unmatched_status
@@ -230,6 +231,7 @@ def create_app(config: dict) -> Flask:
         use_microseconds: bool,
         sess: dict,
         dupe_threshold: float = DEFAULT_DUPLICATE_THRESHOLD,
+        rounding: Optional[str] = None,
     ) -> dict:
         """Core analysis pipeline; updates *sess* and returns JSON payload."""
         audio_files = scan_audio_files(
@@ -246,6 +248,7 @@ def create_app(config: dict) -> Flask:
             threshold       = threshold,
             tolerance       = tolerance,
             use_microseconds= use_microseconds,
+            rounding        = rounding,
         )
         # Duplicate-download detection runs once against the freshly-scanned
         # audio_files (same song, two sites, two filename conventions). The
@@ -258,6 +261,7 @@ def create_app(config: dict) -> Flask:
         dup_map = build_duplicate_map(dup_groups)
 
         sess["match_table"] = match_table
+        sess["rounding"]    = rounding
         sess["audio_files"] = audio_files
         sess["audio_dir"]   = str(audio_dir)
         sess["dup_map"]     = dup_map
@@ -401,8 +405,9 @@ def create_app(config: dict) -> Flask:
         audio_dir_str  = request.form.get("audio_dir", "").strip() or sess.get("audio_dir", "")
         recursive      = request.form.get("recursive", "true").lower() == "true"
         threshold      = int(request.form.get("threshold", _cfg("match_threshold", 55)))
-        tolerance      = float(request.form.get("tolerance", _cfg("duration_tolerance_sec", 1.0)))
+        tolerance      = float(request.form.get("tolerance", _cfg("duration_tolerance_sec", 0.0)))
         use_microsec   = request.form.get("use_microseconds", "true").lower() == "true"
+        rounding       = normalise_rounding(request.form.get("rounding", _cfg("duration_rounding", None)))
         dupe_threshold = float(request.form.get("dupe_threshold", _cfg("duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD)))
 
         if not audio_dir_str:
@@ -429,7 +434,7 @@ def create_app(config: dict) -> Flask:
         if not sheet_rows:
             return jsonify({"error": "Sheet has no data rows."}), 400
         return jsonify(_run_analysis(sheet_rows, audio_dir, recursive,
-                                     threshold, tolerance, use_microsec, sess, dupe_threshold))
+                                     threshold, tolerance, use_microsec, sess, dupe_threshold, rounding))
 
     # ── Analyse via Sheet ID ──────────────────────────────────────────────────
 
@@ -441,8 +446,9 @@ def create_app(config: dict) -> Flask:
         audio_dir_str  = data.get("audio_dir", "").strip() or sess.get("audio_dir", "")
         recursive      = data.get("recursive", True)
         threshold      = int(data.get("threshold", _cfg("match_threshold", 55)))
-        tolerance      = float(data.get("tolerance", _cfg("duration_tolerance_sec", 1.0)))
+        tolerance      = float(data.get("tolerance", _cfg("duration_tolerance_sec", 0.0)))
         use_microsec   = data.get("use_microseconds", True)
+        rounding       = normalise_rounding(data.get("rounding", _cfg("duration_rounding", None)))
         dupe_threshold = float(data.get("dupe_threshold", _cfg("duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD)))
         creds_file     = _cfg("credentials_file", "creds.json")
         if not sheet_id:
@@ -468,7 +474,7 @@ def create_app(config: dict) -> Flask:
         sess["orig_csv_header"] = None
         sess["orig_csv_rows"]   = None
         return jsonify(_run_analysis(sheet_rows, audio_dir, recursive,
-                                     threshold, tolerance, use_microsec, sess, dupe_threshold))
+                                     threshold, tolerance, use_microsec, sess, dupe_threshold, rounding))
 
     # ── Reassign ──────────────────────────────────────────────────────────────
 
@@ -478,8 +484,10 @@ def create_app(config: dict) -> Flask:
         data          = request.get_json(force=True, silent=True) or {}
         sheet_row     = data.get("sheet_row")
         new_file_path = data.get("file_path", "").strip()
-        tolerance     = float(data.get("tolerance", _cfg("duration_tolerance_sec", 1.0)))
+        tolerance     = float(data.get("tolerance", _cfg("duration_tolerance_sec", 0.0)))
         use_microsec  = data.get("use_microseconds", True)
+        rounding      = normalise_rounding(data.get("rounding", sess.get("rounding") or _cfg("duration_rounding", None)))
+        sess["rounding"] = rounding
         if sheet_row is None or not new_file_path:
             return jsonify({"error": "sheet_row and file_path are required."}), 400
         new_path = Path(new_file_path)
@@ -497,7 +505,7 @@ def create_app(config: dict) -> Flask:
                 if use_microsec:
                     flagged = abs(diff) > tolerance if diff is not None else False
                 else:
-                    flagged = abs(_math.floor(dur or 0) - _math.floor(spotify_dur or 0)) > tolerance if (dur and spotify_dur) else False
+                    flagged = abs(whole_second_diff(dur, spotify_dur, rounding)) > tolerance if (dur and spotify_dur) else False
                 row.update({
                     "matched_file": str(new_path),
                     "file_dur":     dur,
@@ -576,8 +584,10 @@ def create_app(config: dict) -> Flask:
         data          = request.get_json(force=True, silent=True) or {}
         sheet_row     = data.get("sheet_row")
         file_path     = data.get("file_path", "").strip()
-        tolerance     = float(data.get("tolerance", _cfg("duration_tolerance_sec", 1.0)))
+        tolerance     = float(data.get("tolerance", _cfg("duration_tolerance_sec", 0.0)))
         use_microsec  = data.get("use_microseconds", True)
+        rounding      = normalise_rounding(data.get("rounding", sess.get("rounding") or _cfg("duration_rounding", None)))
+        sess["rounding"] = rounding
         if sheet_row is None or not file_path:
             return jsonify({"error": "sheet_row and file_path are required."}), 400
         new_path = Path(file_path)
@@ -597,7 +607,7 @@ def create_app(config: dict) -> Flask:
                 if use_microsec:
                     flagged = abs(diff) > tolerance if diff is not None else False
                 else:
-                    flagged = abs(_math.floor(dur or 0) - _math.floor(spotify_dur or 0)) > tolerance if (dur and spotify_dur) else False
+                    flagged = abs(whole_second_diff(dur, spotify_dur, rounding)) > tolerance if (dur and spotify_dur) else False
                 row.update({
                     "matched_file": str(new_path),
                     "file_dur":     dur,
@@ -836,7 +846,7 @@ def create_app(config: dict) -> Flask:
             }), 400
         banner = sess.get("orig_csv_banner") or []
 
-        data_rows = build_updated_info_rows(header, raw_rows, match_table)
+        data_rows = build_updated_info_rows(header, raw_rows, match_table, sess.get("rounding"))
         import csv
         output = io.StringIO()
         writer = csv.writer(output)

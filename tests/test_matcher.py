@@ -66,14 +66,20 @@ class TestComputeDiffAndFlag:
         _, flag = _compute_diff_and_flag(file_dur, spotify_dur, tol, use_microseconds=True)
         assert flag == exp_flag
 
-    def test_microseconds_off_same_floor(self):
-        """5:03.8 vs 5:03.0 — floor both → 303-303=0 → NOT flagged."""
-        diff, flag = _compute_diff_and_flag(303.8, 303.0, 1.0, use_microseconds=False)
+    def test_microseconds_off_default_rounds_down(self):
+        """5:03.8 shows as 5:03 (round down); Spotify 5:03 → whole-second diff 0 → NOT flagged even at tolerance 0."""
+        diff, flag = _compute_diff_and_flag(303.8, 303.0, 0.0, use_microseconds=False)
         assert flag is False
         assert diff == pytest.approx(0.8, abs=0.01)   # precise diff still stored
 
+    @pytest.mark.parametrize("mode,exp_flag", [("floor", False), ("round", True), ("ceil", True)])
+    def test_microseconds_off_rounding_modes(self, mode, exp_flag):
+        """5:03.8 vs Spotify 5:03 at tolerance 0: only 'floor' agrees with Spotify."""
+        _, flag = _compute_diff_and_flag(303.8, 303.0, 0.0, use_microseconds=False, rounding=mode)
+        assert flag is exp_flag
+
     def test_microseconds_off_genuinely_different(self):
-        """5:05 vs 5:03 — floor → 305-303=2 → flagged."""
+        """5:05 vs 5:03 — whole-second diff 2 → flagged."""
         _, flag = _compute_diff_and_flag(305.0, 303.0, 1.0, use_microseconds=False)
         assert flag is True
 

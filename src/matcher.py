@@ -40,6 +40,7 @@ from typing import Optional
 
 from rapidfuzz import fuzz
 
+from .durations import whole_second_diff
 from .filename_parser import file_candidates, is_short_name, normalise
 
 logger = logging.getLogger(__name__)
@@ -196,14 +197,17 @@ def _compute_diff_and_flag(
     spotify_dur: Optional[float],
     tolerance: float,
     use_microseconds: bool = True,
+    rounding: Optional[str] = None,
 ) -> tuple[Optional[float], bool]:
     """Return (precise_diff_seconds, is_flagged).
 
-    When use_microseconds=False both durations are floored to whole seconds
-    before flagging, so a file reading 5:03.8 and a Spotify entry of 5:03
-    produce diff=0.80 but flag=False (floor(303.8)-floor(303.0)=0 ≤ 1).
-    The stored diff is always the precise float so toggling the option
-    client-side doesn't require a re-analysis.
+    When use_microseconds=False the file duration is read the way Windows
+    Explorer shows it (whole seconds, fraction rounded up — see
+    src/durations.py) and compared with the whole-second Spotify duration,
+    so a file of 5:03.8 (Explorer: 5:03) against Spotify 5:03 gives
+    diff=0.80 but flag=False.  How the fraction is treated is the
+    ``rounding`` mode (floor by default).  The stored diff is always the precise float
+    so toggling the option client-side doesn't require a re-analysis.
     """
     if file_dur is None or spotify_dur is None:
         return None, False
@@ -211,7 +215,7 @@ def _compute_diff_and_flag(
     if use_microseconds:
         compare_diff = precise_diff
     else:
-        compare_diff = float(math.floor(file_dur) - math.floor(spotify_dur))
+        compare_diff = float(whole_second_diff(file_dur, spotify_dur, rounding))
     flagged = abs(compare_diff) > tolerance
     return precise_diff, flagged
 
@@ -220,8 +224,9 @@ def match_tracks(
     sheet_rows: list[dict],
     audio_files: list[dict],
     threshold: int = 55,
-    tolerance: float = 1.0,
+    tolerance: float = 0.0,
     use_microseconds: bool = True,
+    rounding: Optional[str] = None,
 ) -> tuple[list[dict], list[dict]]:
     """Match each sheet row to the best available audio file.
 
@@ -266,7 +271,7 @@ def match_tracks(
             af["used"] = True
             file_dur   = af["duration"]
             diff, flagged = _compute_diff_and_flag(
-                file_dur, spotify_dur, tolerance, use_microseconds
+                file_dur, spotify_dur, tolerance, use_microseconds, rounding
             )
 
             if af["status"] == "READ_ERROR":

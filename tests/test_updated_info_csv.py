@@ -97,7 +97,7 @@ class TestBuildUpdatedInfoRows:
 
         idx = {name: header.index(name) for name in REAL_HEADER if name}
         row1 = out[0]  # physical row 3, Lover
-        assert row1[idx["track duration file"]] == "3:42"   # 222.4s -> 3:42
+        assert row1[idx["track duration file"]] == "3:42"   # 222.4s -> whole seconds, round down -> 3:42
         assert row1[idx["difference"]] == "0.40"
         assert row1[idx[">1s difference?"]] == ""            # flag_gt1s False
 

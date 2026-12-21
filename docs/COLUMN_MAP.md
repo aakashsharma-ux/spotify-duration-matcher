@@ -73,7 +73,7 @@ When `--write-sheet` is used, the tool writes back to three columns using the Go
 | R (`difference`) | `file_dur − spotify_dur`, signed, 2 decimal places | `"-1.46"`, `"0.54"` |
 | S (`flag_gt1s`) | `"YES"` if `|diff| > duration_tolerance_sec`, else `""` | `"YES"` or `""` |
 
-The tolerance threshold is set via `duration_tolerance_sec` in `config.yaml` (default: `1.0` second).
+The tolerance threshold is set via `duration_tolerance_sec` in `config.yaml` (default: `0.0` seconds — any whole-second difference is flagged).
 
 ---
 

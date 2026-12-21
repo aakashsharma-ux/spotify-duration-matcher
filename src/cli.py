@@ -38,7 +38,7 @@ def _write_default_config(path: Path) -> None:
     defaults = {
         "sheet_id": "", "credentials_file": "creds.json",
         "audio_dir": "", "recursive": True,
-        "match_threshold": DEFAULT_THRESHOLD, "duration_tolerance_sec": 1.0,
+        "match_threshold": DEFAULT_THRESHOLD, "duration_tolerance_sec": 0.0, "duration_rounding": "floor",
         "rename_template": "{idx:03d} - {title} - {artist}{ext}",
         "output_dir": "./reports", "cache_db": ".duration_cache.db",
         "web_port": DEFAULT_WEB_PORT,
@@ -104,7 +104,7 @@ def main(
     eff_microsec   = not no_microseconds
     eff_dupe_thresh= dupe_threshold if dupe_threshold is not None else cfg.get("duplicate_threshold", DEFAULT_DUPLICATE_THRESHOLD)
     creds_file     = cfg.get("credentials_file", "creds.json")
-    tolerance      = cfg.get("duration_tolerance_sec", 1.0)
+    tolerance      = cfg.get("duration_tolerance_sec", 0.0)
     rename_tpl     = cfg.get("rename_template", "{idx:03d} - {title} - {artist}{ext}")
     cache_db       = cfg.get("cache_db", ".duration_cache.db")
     web_port       = cfg.get("web_port", DEFAULT_WEB_PORT)
@@ -146,6 +146,7 @@ def main(
         sheet_rows=sheet_rows, audio_files=audio_files,
         threshold=eff_threshold, tolerance=tolerance,
         use_microseconds=eff_microsec,
+        rounding=cfg.get("duration_rounding"),
     )
 
     if interactive:
@@ -225,7 +226,7 @@ def main(
     # the equivalent is --write-sheet writing straight back to the live
     # sheet, so there's nothing to export here.
     if csv_path:
-        updated_info_path = export_updated_info_csv(csv_path, match_table, eff_output)
+        updated_info_path = export_updated_info_csv(csv_path, match_table, eff_output, cfg.get("duration_rounding"))
         console.print(f"[green]Updated info CSV:[/green] {updated_info_path}")
 
     console.print("[green]Done.[/green]")

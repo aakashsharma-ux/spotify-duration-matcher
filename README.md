@@ -31,8 +31,8 @@ When you download Spotify tracks via third-party tools (SpotiMate, SPOTISAVER, e
 | 1 | Loads your Google Sheet (via exported CSV or live API) |
 | 2 | Scans your audio folder, extracting durations via mutagen |
 | 3 | Fuzzy-matches each file to its sheet row by artist + title |
-| 4 | Computes the duration difference (file − Spotify) |
-| 5 | Flags every track where the difference exceeds 1 second |
+| 4 | Computes the duration difference (file − Spotify). With *Microsecond Compare* off (default) the file length is shown and compared in whole seconds the way Windows Explorer lists it (rounding set by *Windows length rounding*, default round down) |
+| 5 | Flags every track where the difference exceeds the tolerance (default 0 s) |
 | 6 | Optionally renames files to `001_Artist_Title.mp3` (sheet order) |
 | 7 | Optionally writes `file_dur / diff / flag` back to columns Q–S |
 | 8 | Exports a full CSV report and a mismatches-only CSV |
@@ -77,7 +77,8 @@ credentials_file: "creds.json"  # Path to your GCP service account JSON
 audio_dir: ""                 # Default audio folder to scan
 recursive: true               # Scan subdirectories
 match_threshold: 55           # Minimum fuzzy score (0–100) to accept a match
-duration_tolerance_sec: 1.0   # Seconds above which col S is flagged "YES"
+duration_tolerance_sec: 0.0   # Seconds above which col S is flagged "YES" (0 = any difference)
+duration_rounding: floor      # How Windows Explorer rounds a file's Length: floor | round | ceil
 rename_template: "{idx:03d}_{artist}_{title}{ext}"
 output_dir: "./reports"       # Where CSV reports are saved
 cache_db: ".duration_cache.db"  # SQLite cache filename inside audio_dir
@@ -142,8 +143,8 @@ The single-page app lets you:
 1. **Load Sheet** — paste a Sheet ID (requires `creds.json`) or upload a CSV export.
 2. **Set Audio Folder** — enter the server-side path to your audio directory.
 3. **Run Matching** — click "Analyse" to trigger matching. Results appear in a colour-coded table:
-   - 🟢 Green = duration diff ≤ 1 s
-   - 🔴 Red = duration diff > 1 s (mismatch)
+   - 🟢 Green = duration diff ≤ tolerance (default 0 s)
+   - 🔴 Red = duration diff > tolerance (mismatch)
    - 🟡 Yellow = file not found (unmatched)
 4. **Reassign** — click a row's ✏️ button to pick a different file from the top-5 candidates.
 5. **Download Report** — downloads `duration_report_<timestamp>.csv`.
