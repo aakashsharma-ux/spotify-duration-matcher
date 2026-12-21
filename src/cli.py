@@ -38,7 +38,7 @@ def _write_default_config(path: Path) -> None:
     defaults = {
         "sheet_id": "", "credentials_file": "creds.json",
         "audio_dir": "", "recursive": True,
-        "match_threshold": DEFAULT_THRESHOLD, "duration_tolerance_sec": 0.0, "duration_rounding": "floor",
+        "match_threshold": DEFAULT_THRESHOLD, "duration_tolerance_sec": 0.0,
         "rename_template": "{idx:03d} - {title} - {artist}{ext}",
         "output_dir": "./reports", "cache_db": ".duration_cache.db",
         "web_port": DEFAULT_WEB_PORT,
@@ -146,7 +146,6 @@ def main(
         sheet_rows=sheet_rows, audio_files=audio_files,
         threshold=eff_threshold, tolerance=tolerance,
         use_microseconds=eff_microsec,
-        rounding=cfg.get("duration_rounding"),
     )
 
     if interactive:
@@ -226,7 +225,7 @@ def main(
     # the equivalent is --write-sheet writing straight back to the live
     # sheet, so there's nothing to export here.
     if csv_path:
-        updated_info_path = export_updated_info_csv(csv_path, match_table, eff_output, cfg.get("duration_rounding"))
+        updated_info_path = export_updated_info_csv(csv_path, match_table, eff_output)
         console.print(f"[green]Updated info CSV:[/green] {updated_info_path}")
 
     console.print("[green]Done.[/green]")

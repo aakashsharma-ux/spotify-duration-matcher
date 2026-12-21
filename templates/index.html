@@ -517,10 +517,11 @@ function setStatus(msg, loading=false) {
 }
 
 /* ── Duration helpers ───────────────────────────────────────────────── */
-/* File length as Windows Explorer lists it: whole seconds, fraction dropped
-   (3:44.9 -> 3:44). Mirrors src/durations.py (windows_seconds). */
+/* File length as Windows Explorer lists it (System.Media.Duration, 100 ns ticks):
+   integer division by 10^7, fraction dropped not rounded (3:44.9 -> 3:44).
+   Mirrors src/durations.py (windows_seconds). */
 function winSec(sec) {
-  return Math.floor(Math.round(sec * 1e6) / 1e6);
+  return Math.floor(Math.round(sec * 1e7) / 1e7);
 }
 
 function fmtDur(sec) {

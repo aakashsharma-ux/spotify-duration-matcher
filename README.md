@@ -31,7 +31,7 @@ When you download Spotify tracks via third-party tools (SpotiMate, SPOTISAVER, e
 | 1 | Loads your Google Sheet (via exported CSV or live API) |
 | 2 | Scans your audio folder, reading each file's length as Windows' `System.Media.Duration` (the real property on Windows with `pywin32`; the same header math elsewhere), with mutagen/ffprobe as fallback |
 | 3 | Fuzzy-matches each file to its sheet row by artist + title |
-| 4 | Computes the duration difference (file − Spotify). With *Microsecond Compare* off (default) the file length is shown and compared in whole seconds the way Windows Explorer lists it (rounding set by *Windows length rounding*, default round down) |
+| 4 | Computes the duration difference (file − Spotify). With *Microsecond Compare* off (default) the file length is shown and compared in whole seconds the way Windows Explorer lists it (`System.Media.Duration` ÷ 10⁷ with the fraction dropped, not rounded — 3:44.9 shows as 3:44) |
 | 5 | Flags every track where the difference exceeds the tolerance (default 0 s) |
 | 6 | Optionally renames files to `001_Artist_Title.mp3` (sheet order) |
 | 7 | Optionally writes `file_dur / diff / flag` back to columns Q–S |
@@ -78,7 +78,6 @@ audio_dir: ""                 # Default audio folder to scan
 recursive: true               # Scan subdirectories
 match_threshold: 55           # Minimum fuzzy score (0–100) to accept a match
 duration_tolerance_sec: 0.0   # Seconds above which col S is flagged "YES" (0 = any difference)
-duration_rounding: floor      # How Windows Explorer rounds a file's Length: floor | round | ceil
 rename_template: "{idx:03d}_{artist}_{title}{ext}"
 output_dir: "./reports"       # Where CSV reports are saved
 cache_db: ".duration_cache.db"  # SQLite cache filename inside audio_dir

@@ -72,11 +72,12 @@ class TestComputeDiffAndFlag:
         assert flag is False
         assert diff == pytest.approx(0.8, abs=0.01)   # precise diff still stored
 
-    @pytest.mark.parametrize("mode,exp_flag", [("floor", False), ("round", True), ("ceil", True)])
-    def test_microseconds_off_rounding_modes(self, mode, exp_flag):
-        """5:03.8 vs Spotify 5:03 at tolerance 0: only 'floor' agrees with Spotify."""
-        _, flag = _compute_diff_and_flag(303.8, 303.0, 0.0, use_microseconds=False, rounding=mode)
-        assert flag is exp_flag
+    def test_microseconds_off_fraction_is_dropped_not_rounded(self):
+        """5:03.99 shows as 5:03 in Explorer; Spotify 5:04 → diff -1 → flagged at tolerance 0, not at 1."""
+        _, flag0 = _compute_diff_and_flag(303.99, 304.0, 0.0, use_microseconds=False)
+        _, flag1 = _compute_diff_and_flag(303.99, 304.0, 1.0, use_microseconds=False)
+        assert flag0 is True
+        assert flag1 is False
 
     def test_microseconds_off_genuinely_different(self):
         """5:05 vs 5:03 — whole-second diff 2 → flagged."""

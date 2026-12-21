@@ -32,7 +32,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-TICKS_PER_SECOND = 10_000_000
+from .durations import TICKS_PER_SECOND
 
 # ── MP3 tables ────────────────────────────────────────────────────────────────
 _BITRATES = {
@@ -187,5 +187,5 @@ def windows_duration_seconds(path: Path) -> Optional[float]:
         return None
     if secs is None:
         return None
-    # Windows keeps whole 100 ns ticks.
-    return int(secs * TICKS_PER_SECOND) / TICKS_PER_SECOND
+    # Windows keeps whole 100 ns ticks (nearest tick: float noise must not cost one).
+    return round(secs * TICKS_PER_SECOND) / TICKS_PER_SECOND

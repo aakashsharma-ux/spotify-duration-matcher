@@ -1,68 +1,53 @@
 """Whole-second duration rules shared by the matcher, reports and web server.
 
-Windows Explorer lists an audio file's *Length* in whole seconds.  The sheet's
-Spotify durations are already whole seconds (M:SS).  So whole-second
-comparisons turn the *file* length into whole seconds the way Explorer does.
+Windows Explorer's *Length* column comes from ``System.Media.Duration``: an
+unsigned integer count of 100-nanosecond ticks.  ``PSFormatForDisplay`` turns
+it into ``hh:mm:ss`` with plain integer division (``ticks // 10_000_000``), so
+the fractional part is DROPPED, never rounded: 122.099 s -> 1,220,990,000
+ticks -> 122 s -> 0:02:02.
 
-How Explorer treats the fraction is selectable ("Windows length rounding" in
-the UI, ``duration_rounding`` in config.yaml):
-
-  floor  - drop the fraction        (3:44.9 -> 3:44)   <- default
-  round  - nearest second           (3:44.5 -> 3:45)
-  ceil   - always round up          (3:44.1 -> 3:45)
+The sheet's Spotify durations are already whole seconds (M:SS).  Whole-second
+comparisons therefore use ``windows_seconds`` for the *file* side.
 
 The same rule is mirrored in ``templates/index.html`` (``winSec``).
 """
 
 from __future__ import annotations
 
-import math
 from typing import Optional
 
-ROUNDING_MODES = ("floor", "round", "ceil")
-DEFAULT_ROUNDING = "floor"
+TICKS_PER_SECOND = 10_000_000
 
 
-def normalise_rounding(mode: Optional[str]) -> str:
-    """Return a valid rounding mode; anything unknown/missing -> the default."""
-    m = (mode or "").strip().lower()
-    return m if m in ROUNDING_MODES else DEFAULT_ROUNDING
+def to_ticks(seconds: float) -> int:
+    """Seconds -> whole 100 ns ticks (nearest tick, so float noise can't lose one)."""
+    return int(round(float(seconds) * TICKS_PER_SECOND))
 
 
-def windows_seconds(seconds: Optional[float], mode: Optional[str] = None) -> Optional[int]:
-    """File duration as whole seconds, the way Windows Explorer lists it."""
+def windows_seconds(seconds: Optional[float]) -> Optional[int]:
+    """File duration as whole seconds exactly as Explorer shows it (ticks // 10^7)."""
     if seconds is None:
         return None
-    # Round to microseconds so float noise such as
-    # 222.00000000000003 can never tip a whole-second file up by a second.
-    s = round(float(seconds), 6)
-    mode = normalise_rounding(mode)
-    if mode == "ceil":
-        return int(math.ceil(s))
-    if mode == "round":
-        return int(math.floor(s + 0.5))
-    return int(math.floor(s))
+    return to_ticks(seconds) // TICKS_PER_SECOND
 
 
 def spotify_seconds(seconds: Optional[float]) -> Optional[int]:
     """Spotify duration as whole seconds (the sheet stores M:SS, so this is a no-op)."""
     if seconds is None:
         return None
-    return int(math.floor(round(float(seconds), 2)))
+    return to_ticks(seconds) // TICKS_PER_SECOND
 
 
-def whole_second_diff(
-    file_dur: Optional[float], spotify_dur: Optional[float], mode: Optional[str] = None
-) -> Optional[int]:
+def whole_second_diff(file_dur: Optional[float], spotify_dur: Optional[float]) -> Optional[int]:
     """Windows-style file seconds minus Spotify seconds, or None if either is missing."""
     if file_dur is None or spotify_dur is None:
         return None
-    return windows_seconds(file_dur, mode) - spotify_seconds(spotify_dur)
+    return windows_seconds(file_dur) - spotify_seconds(spotify_dur)
 
 
-def format_windows_mmss(seconds: Optional[float], mode: Optional[str] = None) -> str:
+def format_windows_mmss(seconds: Optional[float]) -> str:
     """"M:SS" exactly as Explorer would show the file's Length ("" if unknown)."""
     if seconds is None:
         return ""
-    minutes, secs = divmod(max(windows_seconds(seconds, mode), 0), 60)
+    minutes, secs = divmod(max(windows_seconds(seconds), 0), 60)
     return f"{minutes}:{secs:02d}"

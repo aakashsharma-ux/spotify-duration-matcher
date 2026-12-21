@@ -368,20 +368,19 @@ def _find_header_index(header: list[str], name: str) -> Optional[int]:
     return None
 
 
-def _format_mmss(seconds: Optional[float], rounding: Optional[str] = None) -> str:
+def _format_mmss(seconds: Optional[float]) -> str:
     """Seconds -> "M:SS", matching the M:SS/MM:SS convention docs already use.
 
     Minutes are not zero-padded or capped -- a 71-minute file still parses
     fine back through sheet_loader.parse_duration's plain colon-split logic.
     """
-    return format_windows_mmss(seconds, rounding)
+    return format_windows_mmss(seconds)
 
 
 def build_updated_info_rows(
     header: list[str],
     raw_rows: dict[int, list[str]],
     match_table: list[dict],
-    rounding: Optional[str] = None,
 ) -> list[list[str]]:
     """Overlay match_table's computed duration/diff/flag onto raw_rows.
 
@@ -409,7 +408,7 @@ def build_updated_info_rows(
                 while len(row) <= idx:
                     row.append("")  # pad short rows so the value lands in the right column
                 if field == "file_dur":
-                    row[idx] = _format_mmss(match_row.get("file_dur"), rounding)
+                    row[idx] = _format_mmss(match_row.get("file_dur"))
                 elif field == "diff":
                     diff = match_row.get("diff")
                     row[idx] = f"{diff:.2f}" if diff is not None else ""
@@ -423,11 +422,10 @@ def export_updated_info_csv(
     csv_path: str,
     match_table: list[dict],
     output_dir: Path,
-    rounding: Optional[str] = None,
 ) -> Path:
     """CLI convenience: read the original CSV as a template, patch it, write it out."""
     banner, header, raw_rows = read_raw_csv_template(csv_path)
-    data_rows = build_updated_info_rows(header, raw_rows, match_table, rounding)
+    data_rows = build_updated_info_rows(header, raw_rows, match_table)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
