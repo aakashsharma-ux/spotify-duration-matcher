@@ -49,6 +49,7 @@ class TestDurationCacheAlbum:
             "INSERT INTO duration_cache (filepath, mtime_ns, filesize, duration) VALUES (?, ?, ?, ?)",
             (str(f.resolve()), stat.st_mtime_ns, stat.st_size, 222.0),
         )
+        conn.execute("PRAGMA user_version = 2")   # current extractor, pre-album schema
         conn.commit()
         conn.close()
 
@@ -126,6 +127,7 @@ class TestScanAudioFilesAlbum:
             "INSERT INTO duration_cache (filepath, mtime_ns, filesize, duration) VALUES (?, ?, ?, ?)",
             (str(f.resolve()), stat.st_mtime_ns, stat.st_size, 222.0),
         )
+        conn.execute("PRAGMA user_version = 2")   # current extractor, pre-album schema
         conn.commit()
         conn.close()
 
@@ -137,3 +139,29 @@ class TestScanAudioFilesAlbum:
         mock_alb.assert_called_once()  # only the album needed a fresh read
         assert results[0]["duration"] == 222.0
         assert results[0]["album"] == "Backfilled Album"
+
+
+class TestCacheInvalidatedForWindowsDurations:
+    def test_rows_from_older_extractor_are_dropped(self, tmp_path):
+        db = tmp_path / "cache.db"
+        f = tmp_path / "song.mp3"
+        f.write_bytes(b"\xff\xfb" * 100)
+        stat = f.stat()
+        conn = sqlite3.connect(db)
+        conn.execute(
+            """CREATE TABLE duration_cache (
+                   filepath TEXT NOT NULL, mtime_ns INTEGER NOT NULL,
+                   filesize INTEGER NOT NULL, duration REAL,
+                   PRIMARY KEY (filepath, mtime_ns, filesize))"""
+        )
+        conn.execute(
+            "INSERT INTO duration_cache (filepath, mtime_ns, filesize, duration) VALUES (?, ?, ?, ?)",
+            (str(f.resolve()), stat.st_mtime_ns, stat.st_size, 222.0),
+        )
+        conn.commit()
+        conn.close()   # user_version 0 = written by the old mutagen-first extractor
+        with DurationCache(db) as cache:
+            assert cache.contains(f) is False
+            cache.set(f, 187.48, "")
+        with DurationCache(db) as cache:   # reopening must NOT clear again
+            assert cache.get(f) == 187.48

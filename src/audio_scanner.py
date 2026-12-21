@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from .filename_parser import is_short_name
+from .windows_duration import windows_duration_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,14 @@ def _extract_with_ffprobe(path: Path) -> Optional[float]:
 
 
 def extract_duration(path: Path) -> Optional[float]:
-    """Extract audio duration (float seconds); returns None on total failure."""
+    """Extract audio duration (float seconds); returns None on total failure.
+
+    Tries Windows' own ``System.Media.Duration`` first (the number Explorer's
+    Length column is built from), then mutagen, then ffprobe.
+    """
+    dur = windows_duration_seconds(path)
+    if dur is not None:
+        return dur
     dur = _extract_with_mutagen(path)
     if dur is not None:
         return dur

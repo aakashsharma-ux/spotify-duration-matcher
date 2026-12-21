@@ -11,7 +11,7 @@ recursive: true                 # true = scan subdirectories
 
 # Matching
 match_threshold: 55             # 0–100; below this score → UNMATCHED
-duration_tolerance_sec: 1.0    # seconds; above this → col S = "YES"
+duration_tolerance_sec: 0.0    # seconds; above this → col S = "YES"
 
 # Duplicate-download detection — flags audio files that look like the same
 # song downloaded twice under different site naming conventions (e.g.

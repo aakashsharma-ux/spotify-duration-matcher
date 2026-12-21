@@ -13,6 +13,8 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+CACHE_SCHEMA_VERSION = 2   # 2 = Windows System.Media.Duration extraction
+
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS duration_cache (
     filepath  TEXT NOT NULL,
@@ -60,6 +62,12 @@ class DurationCache:
             self._conn.execute(_MIGRATE_ALBUM_COLUMN_SQL)
         except sqlite3.OperationalError:
             pass  # column already exists on a cache created before album support
+        # Durations are now read the way Windows reads System.Media.Duration;
+        # drop rows cached by the older extractor so they are re-measured.
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < CACHE_SCHEMA_VERSION:
+            self._conn.execute("DELETE FROM duration_cache")
+            self._conn.execute(f"PRAGMA user_version = {CACHE_SCHEMA_VERSION}")
         self._conn.commit()
         return self
 

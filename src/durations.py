@@ -33,9 +33,9 @@ def windows_seconds(seconds: Optional[float], mode: Optional[str] = None) -> Opt
     """File duration as whole seconds, the way Windows Explorer lists it."""
     if seconds is None:
         return None
-    # Stored durations are rounded to 2 dp; round again so float noise such as
+    # Round to microseconds so float noise such as
     # 222.00000000000003 can never tip a whole-second file up by a second.
-    s = round(float(seconds), 2)
+    s = round(float(seconds), 6)
     mode = normalise_rounding(mode)
     if mode == "ceil":
         return int(math.ceil(s))

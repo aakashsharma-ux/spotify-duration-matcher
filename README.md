@@ -29,7 +29,7 @@ When you download Spotify tracks via third-party tools (SpotiMate, SPOTISAVER, e
 | Step | What it does |
 |------|-------------|
 | 1 | Loads your Google Sheet (via exported CSV or live API) |
-| 2 | Scans your audio folder, extracting durations via mutagen |
+| 2 | Scans your audio folder, reading each file's length as Windows' `System.Media.Duration` (the real property on Windows with `pywin32`; the same header math elsewhere), with mutagen/ffprobe as fallback |
 | 3 | Fuzzy-matches each file to its sheet row by artist + title |
 | 4 | Computes the duration difference (file − Spotify). With *Microsecond Compare* off (default) the file length is shown and compared in whole seconds the way Windows Explorer lists it (rounding set by *Windows length rounding*, default round down) |
 | 5 | Flags every track where the difference exceeds the tolerance (default 0 s) |

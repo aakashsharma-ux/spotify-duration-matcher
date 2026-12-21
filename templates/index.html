@@ -356,15 +356,7 @@ tbody td{padding:10px 14px;vertical-align:middle}
         </div>
         <div>
           <label class="fl">Duration tolerance (seconds)</label>
-          <input type="number" id="tolerance" value="0" min="0" step="0.1" style="width:110px">
-        </div>
-        <div>
-          <label class="fl">Windows length rounding</label>
-          <select id="rounding-sel" title="How Windows Explorer shows the seconds of an audio file's Length">
-            <option value="floor">Round down (3:44.9 → 3:44)</option>
-            <option value="round">Nearest (3:44.5 → 3:45)</option>
-            <option value="ceil">Round up (3:44.1 → 3:45)</option>
-          </select>
+          <input type="number" id="tolerance" value="0" autocomplete="off" min="0" step="0.1" style="width:110px">
         </div>
         <label class="tr">
           <span class="tog"><input type="checkbox" id="microsec-tog"><div class="tt"><div class="tb"></div></div></span>
@@ -513,7 +505,6 @@ let colFilters = {};     // maps column keys to filter queries
 const $ = id => document.getElementById(id);
 const esc = s => (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const getMicro  = () => $('microsec-tog').checked;
-const getRounding = () => $('rounding-sel').value || 'floor';
 const getTol = () => {
   const v = parseFloat($('tolerance').value);
   return isNaN(v) ? 0 : v;   // default is 0; only fall back on invalid input
@@ -526,12 +517,10 @@ function setStatus(msg, loading=false) {
 }
 
 /* ── Duration helpers ───────────────────────────────────────────────── */
-/* File length as Windows Explorer lists it, in whole seconds. The fraction is
-   handled per the "Windows length rounding" option (default: round down).
-   Mirrors src/durations.py (windows_seconds). */
+/* File length as Windows Explorer lists it: whole seconds, fraction dropped
+   (3:44.9 -> 3:44). Mirrors src/durations.py (windows_seconds). */
 function winSec(sec) {
-  const s = Math.round(sec * 100) / 100, mode = getRounding();
-  return mode === 'ceil' ? Math.ceil(s) : mode === 'round' ? Math.floor(s + 0.5) : Math.floor(s);
+  return Math.floor(Math.round(sec * 1e6) / 1e6);
 }
 
 function fmtDur(sec) {
@@ -910,13 +899,6 @@ function renderResults(data) {
 }
 
 /* ── Precision toggle re-render ─────────────────────────────────────── */
-try{const r=localStorage.getItem('durRounding');if(r)$('rounding-sel').value=r;}catch(e){}
-$('rounding-sel').addEventListener('change',()=>{
-  try{localStorage.setItem('durRounding',getRounding());}catch(e){}
-  if (!allResults.length) return;
-  renderSummary();
-  updateTableBody();
-});
 $('microsec-tog').addEventListener('change',()=>{
   if (!allResults.length) return;
   renderSummary();
@@ -1208,11 +1190,11 @@ $('btn-analyse').addEventListener('click',async()=>{
       fd.append('csv_file',csvFile,csvFile.name);
       fd.append('audio_dir',dir);fd.append('recursive',rec);
       fd.append('threshold',thr);fd.append('tolerance',tol);
-      fd.append('use_microseconds',mic);fd.append('rounding',getRounding());
+      fd.append('use_microseconds',mic);
       res=await fetch('/api/analyse-csv',{method:'POST',headers:H,body:fd});
     }else{
       res=await fetch('/api/analyse',{method:'POST',headers:{...H,'Content-Type':'application/json'},
-        body:JSON.stringify({sheet_id:sid,audio_dir:dir,recursive:rec,threshold:thr,tolerance:tol,use_microseconds:mic,rounding:getRounding()})});
+        body:JSON.stringify({sheet_id:sid,audio_dir:dir,recursive:rec,threshold:thr,tolerance:tol,use_microseconds:mic})});
     }
     const data=await res.json();
     if(!res.ok||data.error){setStatus('Error: '+(data.error||res.statusText));return}
@@ -1308,7 +1290,7 @@ async function doReassign(fp){
   $('rov').style.display='none';setStatus('Reassigning…',true);
   try{
     const res=await fetch('/api/reassign',{method:'POST',headers:{...H,'Content-Type':'application/json'},
-      body:JSON.stringify({sheet_row:activeReassignRow,file_path:fp,tolerance:getTol(),use_microseconds:getMicro(),rounding:getRounding()})});
+      body:JSON.stringify({sheet_row:activeReassignRow,file_path:fp,tolerance:getTol(),use_microseconds:getMicro()})});
     const data=await res.json();
     if(data.error){setStatus('Reassign error: '+data.error);return}
     renderResults(data);setStatus('File reassigned.');
@@ -1361,7 +1343,7 @@ $('btn-confirm-assign').addEventListener('click',async()=>{
   $('assign-modal').style.display='none';setStatus('Assigning…',true);
   try{
     const res=await fetch('/api/assign-unmatched',{method:'POST',headers:{...H,'Content-Type':'application/json'},
-      body:JSON.stringify({sheet_row:row,file_path:pendingAssignFile,tolerance:getTol(),use_microseconds:getMicro(),rounding:getRounding()})});
+      body:JSON.stringify({sheet_row:row,file_path:pendingAssignFile,tolerance:getTol(),use_microseconds:getMicro()})});
     const data=await res.json();
     if(data.error){setStatus('Assign error: '+data.error);return}
     renderResults(data);setStatus('File assigned.');
