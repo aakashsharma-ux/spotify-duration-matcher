@@ -13,7 +13,14 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-CACHE_SCHEMA_VERSION = 2   # 2 = Windows System.Media.Duration extraction
+CACHE_SCHEMA_VERSION = 3   # 2 = Windows System.Media.Duration extraction
+                           # 3 = fixed double-rounding in the mutagen/ffprobe
+                           #     fallback (audio_scanner.py no longer rounds to
+                           #     2 decimals before durations.py's tick logic
+                           #     runs) — rows cached by v2 may hold a value
+                           #     that's wrong by up to a few hundredths of a
+                           #     second for any non-MP3/WAV format, so they
+                           #     must be re-measured, not just carried over.
 
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS duration_cache (

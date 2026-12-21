@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.duration_cache import DurationCache
+from src.duration_cache import CACHE_SCHEMA_VERSION, DurationCache
 from src.audio_scanner import (
     _extract_with_ffprobe,
     _extract_with_mutagen,
@@ -54,7 +54,7 @@ class TestDurationCacheAlbum:
             "INSERT INTO duration_cache (filepath, mtime_ns, filesize, duration) VALUES (?, ?, ?, ?)",
             (str(f.resolve()), stat.st_mtime_ns, stat.st_size, 222.0),
         )
-        conn.execute("PRAGMA user_version = 2")   # current extractor, pre-album schema
+        conn.execute(f"PRAGMA user_version = {CACHE_SCHEMA_VERSION}")  # current extractor, pre-album schema
         conn.commit()
         conn.close()
 
@@ -132,7 +132,7 @@ class TestScanAudioFilesAlbum:
             "INSERT INTO duration_cache (filepath, mtime_ns, filesize, duration) VALUES (?, ?, ?, ?)",
             (str(f.resolve()), stat.st_mtime_ns, stat.st_size, 222.0),
         )
-        conn.execute("PRAGMA user_version = 2")   # current extractor, pre-album schema
+        conn.execute(f"PRAGMA user_version = {CACHE_SCHEMA_VERSION}")  # current extractor, pre-album schema
         conn.commit()
         conn.close()
 
@@ -182,6 +182,32 @@ class TestExtractionKeepsFullPrecision:
 
 
 class TestCacheInvalidatedForWindowsDurations:
+    def test_rows_from_schema_v2_are_dropped(self, tmp_path):
+        """A row cached under schema v2 (before the mutagen/ffprobe
+        double-rounding fix) may hold a value wrong by up to a few
+        hundredths of a second for non-MP3/WAV formats — it must be
+        re-measured on the next scan, not silently carried forward."""
+        db = tmp_path / "cache.db"
+        f = tmp_path / "song.flac"
+        f.write_bytes(b"\x00" * 100)
+        stat = f.stat()
+        conn = sqlite3.connect(db)
+        conn.execute(
+            """CREATE TABLE duration_cache (
+                   filepath TEXT NOT NULL, mtime_ns INTEGER NOT NULL,
+                   filesize INTEGER NOT NULL, duration REAL,
+                   PRIMARY KEY (filepath, mtime_ns, filesize))"""
+        )
+        conn.execute(
+            "INSERT INTO duration_cache (filepath, mtime_ns, filesize, duration) VALUES (?, ?, ?, ?)",
+            (str(f.resolve()), stat.st_mtime_ns, stat.st_size, 125.95),  # wrong — pre-fix value
+        )
+        conn.execute("PRAGMA user_version = 2")   # schema v2 — predates the precision fix
+        conn.commit()
+        conn.close()
+        with DurationCache(db) as cache:
+            assert cache.contains(f) is False   # dropped on open, must be re-measured
+
     def test_rows_from_older_extractor_are_dropped(self, tmp_path):
         db = tmp_path / "cache.db"
         f = tmp_path / "song.mp3"
