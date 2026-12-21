@@ -1003,12 +1003,98 @@ function uploadChunk(files,reset,onProgress){
 /* Audio never leaves this PC: only name, duration and tags are sent. */
 const localFiles=[];
 function loadScript(src){return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('Could not load '+src));document.head.appendChild(s)})}
-function readDuration(file){return new Promise(res=>{
+/* ── System.Media.Duration in the browser ─────────────────────────────────
+   Port of src/windows_duration.py. The browser's <audio>.duration is its own
+   decoder's estimate and can differ from Windows by tens of milliseconds
+   (e.g. 454.93 vs 454.97 s), which flips the whole-second result. For MP3 and
+   WAV we read the same header fields Windows' property handler reads; any
+   other type (or a file we can't parse) falls back to the <audio> element. */
+/* WINDOWS-DURATION-START */
+const MP3_BR={
+  '1,1':[32,64,96,128,160,192,224,256,288,320,352,384,416,448],
+  '1,2':[32,48,56,64,80,96,112,128,160,192,224,256,320,384],
+  '1,3':[32,40,48,56,64,80,96,112,128,160,192,224,256,320],
+  '0,1':[32,48,56,64,80,96,112,128,144,160,176,192,224,256],
+  '0,2':[8,16,24,32,40,48,56,64,80,96,112,128,144,160],
+  '0,3':[8,16,24,32,40,48,56,64,80,96,112,128,144,160]};
+const MP3_SR={3:[44100,48000,32000],2:[22050,24000,16000],0:[11025,12000,8000]};
+function mp3Frame(b,i){
+  if(i+4>b.length||b[i]!==0xFF||(b[i+1]&0xE0)!==0xE0)return null;
+  const ver=(b[i+1]>>3)&3,layer=4-((b[i+1]>>1)&3),bi=(b[i+2]>>4)&15,si=(b[i+2]>>2)&3;
+  if(ver===1||layer===4||bi===0||bi===15||si===3)return null;
+  const m1=ver===3,br=MP3_BR[(m1?1:0)+','+layer][bi-1]*1000,sr=MP3_SR[ver][si],pad=(b[i+2]>>1)&1;
+  let spf,len;
+  if(layer===1){spf=384;len=(Math.floor(12*br/sr)+pad)*4}
+  else{const l23=layer===2||m1;spf=l23?1152:576;len=Math.floor((l23?144:72)*br/sr)+pad}
+  return {m1,br,sr,spf,len,mono:((b[i+3]>>6)&3)===3,crc:!(b[i+1]&1)};
+}
+async function mp3Seconds(file){
+  const head=new Uint8Array(await file.slice(0,10).arrayBuffer());
+  let start=0;
+  if(head.length===10&&head[0]===0x49&&head[1]===0x44&&head[2]===0x33)
+    start=10+((head[6]<<21)|(head[7]<<14)|(head[8]<<7)|head[9])+((head[5]&0x10)?10:0);
+  const b=new Uint8Array(await file.slice(start,start+256*1024).arrayBuffer());
+  let pos=0,f=null;
+  for(;;){
+    while(pos<b.length&&b[pos]!==0xFF)pos++;
+    if(pos+4>b.length)return null;
+    const h=mp3Frame(b,pos);
+    if(h&&h.len>4){const n=pos+h.len;if(n+4>b.length||mp3Frame(b,n)){f=h;break}}
+    pos++;
+  }
+  const dv=new DataView(b.buffer),tag=(o)=>String.fromCharCode(b[o],b[o+1],b[o+2],b[o+3]);
+  const side=f.m1?(f.mono?17:32):(f.mono?9:17),ta=pos+4+(f.crc?2:0)+side;
+  if(ta+12<=b.length&&(tag(ta)==='Xing'||tag(ta)==='Info')&&(dv.getUint32(ta+4)&1)){
+    const fr=dv.getUint32(ta+8);if(fr>0)return fr*f.spf/f.sr;
+  }
+  const va=pos+4+32;
+  if(va+18<=b.length&&tag(va)==='VBRI'){const fr=dv.getUint32(va+14);if(fr>0)return fr*f.spf/f.sr}
+  let bytes=file.size-(start+pos);
+  if(file.size>=128){
+    const t=new Uint8Array(await file.slice(file.size-128,file.size-125).arrayBuffer());
+    if(t[0]===0x54&&t[1]===0x41&&t[2]===0x47)bytes-=128;
+  }
+  return bytes>0?bytes*8/f.br:null;
+}
+async function wavSeconds(file){
+  const r=new Uint8Array(await file.slice(0,12).arrayBuffer());
+  const t4=(a,o)=>String.fromCharCode(a[o],a[o+1],a[o+2],a[o+3]);
+  if(r.length<12||(t4(r,0)!=='RIFF'&&t4(r,0)!=='RF64')||t4(r,8)!=='WAVE')return null;
+  let off=12,byteRate=null;
+  for(;;){
+    const h=new Uint8Array(await file.slice(off,off+8).arrayBuffer());
+    if(h.length<8)return null;
+    const id=t4(h,0);let len=new DataView(h.buffer).getUint32(4,true);
+    off+=8;
+    if(id==='fmt '){
+      const d=new Uint8Array(await file.slice(off,off+Math.min(len,16)).arrayBuffer());
+      if(d.length<12)return null;
+      byteRate=new DataView(d.buffer).getUint32(8,true);
+    }else if(id==='data'){
+      if(len===0||len===0xFFFFFFFF||off+len>file.size)len=file.size-off;
+      return byteRate?len/byteRate:null;
+    }
+    off+=len+(len&1);
+  }
+}
+async function windowsDuration(file){
+  const ext=file.name.split('.').pop().toLowerCase();
+  try{
+    const s=ext==='mp3'?await mp3Seconds(file):ext==='wav'?await wavSeconds(file):null;
+    return s==null?null:Math.round(s*1e7)/1e7;
+  }catch(e){return null}
+}
+/* WINDOWS-DURATION-END */
+function audioElementDuration(file){return new Promise(res=>{
   const a=new Audio(),url=URL.createObjectURL(file);
   const done=v=>{clearTimeout(t);a.removeAttribute('src');URL.revokeObjectURL(url);res(Number.isFinite(v)?v:null)};
   const t=setTimeout(()=>done(null),8000);
   a.preload='metadata';a.onloadedmetadata=()=>done(a.duration);a.onerror=()=>done(null);a.src=url;
 })}
+async function readDuration(file){
+  const w=await windowsDuration(file);
+  return w!=null?w:audioElementDuration(file);
+}
 function readTags(file){return new Promise(res=>{
   if(!window.jsmediatags)return res({});
   jsmediatags.read(file,{onSuccess:r=>res(r.tags||{}),onError:()=>res({})});
