@@ -73,11 +73,16 @@ class TestComputeDiffAndFlag:
         assert diff == pytest.approx(0.8, abs=0.01)   # precise diff still stored
 
     def test_microseconds_off_fraction_is_dropped_not_rounded(self):
-        """5:03.99 shows as 5:03 in Explorer; Spotify 5:04 → diff -1 → flagged at tolerance 0, not at 1."""
-        _, flag0 = _compute_diff_and_flag(303.99, 304.0, 0.0, use_microseconds=False)
-        _, flag1 = _compute_diff_and_flag(303.99, 304.0, 1.0, use_microseconds=False)
+        """5:03.90 shows as 5:03; Spotify 5:04 → diff -1 → flagged at tolerance 0, not at 1."""
+        _, flag0 = _compute_diff_and_flag(303.90, 304.0, 0.0, use_microseconds=False)
+        _, flag1 = _compute_diff_and_flag(303.90, 304.0, 1.0, use_microseconds=False)
         assert flag0 is True
         assert flag1 is False
+
+    def test_microseconds_off_point_99_counts_as_next_second(self):
+        """2:05.99 shows as 2:06; Spotify 2:06 → whole-second diff 0 → NOT flagged at tolerance 0."""
+        _, flag = _compute_diff_and_flag(125.99, 126.0, 0.0, use_microseconds=False)
+        assert flag is False
 
     def test_microseconds_off_genuinely_different(self):
         """5:05 vs 5:03 — whole-second diff 2 → flagged."""
