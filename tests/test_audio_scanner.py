@@ -5,12 +5,17 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from src.duration_cache import DurationCache
-from src.audio_scanner import scan_audio_files
+from src.audio_scanner import (
+    _extract_with_ffprobe,
+    _extract_with_mutagen,
+    scan_audio_files,
+)
 
 
 # ── DurationCache: album column ──────────────────────────────────────────────
@@ -139,6 +144,41 @@ class TestScanAudioFilesAlbum:
         mock_alb.assert_called_once()  # only the album needed a fresh read
         assert results[0]["duration"] == 222.0
         assert results[0]["album"] == "Backfilled Album"
+
+
+class TestExtractionKeepsFullPrecision:
+    """mutagen/ffprobe are the *only* duration source for every format other
+    than MP3/WAV (windows_duration_seconds only computes those two), so if
+    this fallback pre-rounds to 2 decimals before durations.py's tick-level
+    whole-second logic runs, a true fraction like .9469 (should stay at the
+    lower second) gets rounded up to .95 first and then wrongly crosses the
+    .95 round-up boundary into the next second. Neither extractor may round."""
+
+    def test_mutagen_returns_raw_unrounded_length(self, tmp_path):
+        f = tmp_path / "song.flac"
+        f.write_bytes(b"\x00")
+        fake_audio = SimpleNamespace(info=SimpleNamespace(length=125.9469))
+        with patch("mutagen.File", return_value=fake_audio):
+            assert _extract_with_mutagen(f) == pytest.approx(125.9469, abs=1e-9)
+
+    def test_ffprobe_returns_raw_unrounded_duration(self, tmp_path):
+        f = tmp_path / "song.flac"
+        f.write_bytes(b"\x00")
+        fake_result = SimpleNamespace(stdout="125.946900\n")
+        with patch("src.audio_scanner.subprocess.run", return_value=fake_result):
+            assert _extract_with_ffprobe(f) == pytest.approx(125.9469, abs=1e-6)
+
+    def test_mutagen_precision_matches_whole_second_decision(self, tmp_path):
+        """End-to-end: a fraction below .95 must still read as the lower
+        second even when mutagen is the only source (non-MP3/WAV format)."""
+        from src.durations import windows_seconds
+
+        f = tmp_path / "song.flac"
+        f.write_bytes(b"\x00")
+        fake_audio = SimpleNamespace(info=SimpleNamespace(length=125.9469))
+        with patch("mutagen.File", return_value=fake_audio):
+            dur = _extract_with_mutagen(f)
+        assert windows_seconds(dur) == 125  # not 126 — the pre-.95 bug this guards against
 
 
 class TestCacheInvalidatedForWindowsDurations:

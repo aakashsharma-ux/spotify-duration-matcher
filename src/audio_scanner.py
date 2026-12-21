@@ -28,7 +28,18 @@ MAX_WORKERS = min(8, (os.cpu_count() or 2))
 
 
 def _extract_with_mutagen(path: Path) -> Optional[float]:
-    """Return duration in seconds via mutagen, or None on failure."""
+    """Return duration in seconds via mutagen, or None on failure.
+
+    Returns the value at mutagen's own precision (no rounding here): this is
+    the only duration source for every non-MP3/WAV format (FLAC, M4A, AAC,
+    OGG, OPUS, WMA, APE, AIFF, ALAC — windows_duration_seconds only computes
+    MP3/WAV itself), so rounding it to, say, 2 decimal places before it ever
+    reaches durations.py's tick-level whole-second logic can flip a file
+    across the .95 round-up boundary (e.g. true 125.9469 -> rounded 125.95 ->
+    wrongly reads as 126s instead of 125s). durations.to_ticks() does its own
+    single, correct rounding to the nearest 100 ns tick, so nothing upstream
+    of it should round at all.
+    """
     try:
         from mutagen import File as MutagenFile  # type: ignore
     except ImportError:
@@ -41,14 +52,19 @@ def _extract_with_mutagen(path: Path) -> Optional[float]:
         if info is None:
             return None
         dur = getattr(info, "length", None)
-        return round(float(dur), 2) if dur is not None else None
+        return float(dur) if dur is not None else None
     except Exception as exc:  # noqa: BLE001
         logger.debug("mutagen error on %s: %s", path.name, exc)
     return None
 
 
 def _extract_with_ffprobe(path: Path) -> Optional[float]:
-    """Return duration in seconds via ffprobe subprocess fallback."""
+    """Return duration in seconds via ffprobe subprocess fallback.
+
+    No rounding here either (see _extract_with_mutagen) — ffprobe's printed
+    duration already carries microsecond-level precision; keep it all so the
+    whole-second decision in durations.py sees the true fraction.
+    """
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "error",
@@ -59,7 +75,7 @@ def _extract_with_ffprobe(path: Path) -> Optional[float]:
         )
         raw = result.stdout.strip()
         if raw and raw != "N/A":
-            return round(float(raw), 2)
+            return float(raw)
     except FileNotFoundError:
         logger.debug("ffprobe not found on PATH.")
     except (subprocess.TimeoutExpired, ValueError) as exc:

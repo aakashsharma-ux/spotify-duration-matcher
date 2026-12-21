@@ -100,6 +100,15 @@ class TestParseDuration:
         # parse_duration converts to str internally
         assert parse_duration(222) == pytest.approx(222.0, abs=0.01)  # type: ignore
 
+    def test_milliseconds_not_pre_rounded(self):
+        """A millisecond value must keep full precision: pre-rounding to 2
+        decimals here, before durations.to_ticks()'s own tick-level rounding
+        runs, can push a fraction across a whole-second boundary it
+        shouldn't cross (same bug class as audio_scanner's extractors)."""
+        # 125946.9 ms = 125.9469 s — fraction .9469 must stay well clear of
+        # a 2-decimal rounding that would nudge it to .95.
+        assert parse_duration("125946.9") == pytest.approx(125.9469, abs=1e-6)
+
 
 # ── Flag logic (>1 s difference) ─────────────────────────────────────────────
 

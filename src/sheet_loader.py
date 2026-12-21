@@ -80,10 +80,13 @@ def parse_duration(raw: str | None) -> Optional[float]:
     except ValueError:
         return None
 
-    # Treat values > 10 000 as milliseconds
+    # Treat values > 10 000 as milliseconds. No rounding here: durations.py's
+    # to_ticks() is the single place that rounds (to the nearest 100 ns tick),
+    # so a value isn't pre-rounded to 2 decimals before that — the same
+    # double-rounding bug as audio_scanner's extractors (see its tests).
     if value > 10_000:
-        return round(value / 1000, 2)
-    return round(value, 2)
+        return value / 1000
+    return value
 
 
 def _row_to_dict(row: list[str], row_number: int) -> dict:
